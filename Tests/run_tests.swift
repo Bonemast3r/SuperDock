@@ -855,6 +855,33 @@ func testLightDarkAppearanceAndFullscreenDisplayDetection() {
         "Screen 2 with a 2560x1440 fullscreen window must be detected as fullscreen"
     )
 
+    // Screen-dimming overlay apps (e.g. Monocle) expose layer-0 full-screen windows and must be ignored
+    let monocleBounds = CGRect(x: 1728, y: 0, width: 2560, height: 1440).dictionaryRepresentation as NSDictionary
+    let monocleEntry: [String: Any] = [
+        kCGWindowLayer as String: 0,
+        kCGWindowOwnerPID as String: pid_t(99999),
+        kCGWindowAlpha as String: 1.0,
+        kCGWindowIsOnscreen as String: true,
+        kCGWindowOwnerName as String: "Monocle",
+        kCGWindowBounds as String: monocleBounds
+    ]
+    let regularAppEntry: [String: Any] = [
+        kCGWindowLayer as String: 0,
+        kCGWindowOwnerPID as String: pid_t(99998),
+        kCGWindowAlpha as String: 1.0,
+        kCGWindowIsOnscreen as String: true,
+        kCGWindowOwnerName as String: "Safari",
+        kCGWindowBounds as String: monocleBounds
+    ]
+    expect(
+        DockWindowOverlapDetector.standardWindowRectInAppKit(from: monocleEntry, ownPID: 1, primaryScreenHeight: 1440) == nil,
+        "Monocle dimming overlay must be ignored by DockWindowOverlapDetector"
+    )
+    expect(
+        DockWindowOverlapDetector.standardWindowRectInAppKit(from: regularAppEntry, ownPID: 1, primaryScreenHeight: 1440) != nil,
+        "Standard fullscreen app window must still be detected by DockWindowOverlapDetector"
+    )
+
     for lang in AppLanguage.allCases where lang != .system {
         L10n.overrideLanguageForTesting = lang
         expect(!L10n.appearanceMenu.isEmpty, "appearanceMenu empty for \(lang)")

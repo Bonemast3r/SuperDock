@@ -1,7 +1,7 @@
 import Cocoa
 
 enum DockWindowOverlapDetector {
-    private static let ignoredOwnerNames: Set<String> = [
+    static let ignoredOwnerNames: Set<String> = [
         "Window Server",
         "Dock",
         "Control Center",
@@ -10,8 +10,34 @@ enum DockWindowOverlapDetector {
         "SystemUIServer",
         "Spotlight",
         "loginwindow",
-        "Wallpaper"
+        "Wallpaper",
+        // Screen-dimming utility whose full-screen layer-0 overlay covers inactive displays.
+        "Monocle"
     ]
+
+    /// Extracts an AppKit-coordinate rect from a `CGWindowListCopyWindowInfo` dictionary if it
+    /// represents a visible, standard (layer 0) non-ignored application window.
+    static func standardWindowRectInAppKit(
+        from entry: [String: Any],
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+        primaryScreenHeight: CGFloat
+    ) -> NSRect? {
+        guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0 else { return nil }
+        if let pid = entry[kCGWindowOwnerPID as String] as? pid_t, pid == ownPID { return nil }
+        if let alpha = entry[kCGWindowAlpha as String] as? Double, alpha <= 0.05 { return nil }
+        if let onScreen = entry[kCGWindowIsOnscreen as String] as? Bool, !onScreen { return nil }
+        if let ownerName = entry[kCGWindowOwnerName as String] as? String,
+           ignoredOwnerNames.contains(ownerName) {
+            return nil
+        }
+        guard let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+              let cgRect = CGRect(dictionaryRepresentation: boundsDict),
+              cgRect.width >= 80,
+              cgRect.height >= 60 else {
+            return nil
+        }
+        return DockLayoutMath.quartzRectToAppKit(cgRect, primaryScreenHeight: primaryScreenHeight)
+    }
 
     /// Queries on-screen standard application windows (layer 0) using public CoreGraphics metadata
     /// (`CGWindowListCopyWindowInfo`, which requires zero Accessibility or Screen Recording permissions)
@@ -28,29 +54,9 @@ enum DockWindowOverlapDetector {
             return []
         }
 
-        var rects: [NSRect] = []
-        rects.reserveCapacity(16)
-
-        for entry in infoList {
-            guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
-            if let pid = entry[kCGWindowOwnerPID as String] as? pid_t, pid == ownPID { continue }
-            if let alpha = entry[kCGWindowAlpha as String] as? Double, alpha <= 0.05 { continue }
-            if let onScreen = entry[kCGWindowIsOnscreen as String] as? Bool, !onScreen { continue }
-            if let ownerName = entry[kCGWindowOwnerName as String] as? String,
-               ignoredOwnerNames.contains(ownerName) {
-                continue
-            }
-            guard let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
-                  let cgRect = CGRect(dictionaryRepresentation: boundsDict),
-                  cgRect.width >= 80,
-                  cgRect.height >= 60 else {
-                continue
-            }
-            let appKitRect = DockLayoutMath.quartzRectToAppKit(cgRect, primaryScreenHeight: primaryHeight)
-            rects.append(appKitRect)
+        return infoList.compactMap {
+            standardWindowRectInAppKit(from: $0, ownPID: ownPID, primaryScreenHeight: primaryHeight)
         }
-
-        return rects
     }
 }
 
