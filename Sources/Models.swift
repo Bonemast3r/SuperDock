@@ -253,7 +253,7 @@ final class DockModelReader {
                            includingResourceValuesForKeys: nil,
                            relativeTo: nil
                        ) {
-                        DockSettings.shared.dockPlistBookmarkData = refreshed
+                        DockSettings.shared.saveRefreshedBookmarkSilently(refreshed)
                     }
                     return (data: data, modDate: modDate)
                 }

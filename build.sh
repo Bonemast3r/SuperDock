@@ -4,7 +4,7 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="MultiScreenDock"
 FINAL_APP_BUNDLE="${PROJECT_DIR}/${APP_NAME}.app"
-MAS_BUILD=false
+MAS_BUILD="${MAS_BUILD:-false}"
 if [[ "${1:-}" == "--mas" ]]; then
     MAS_BUILD=true
 fi
@@ -266,9 +266,9 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.6.0</string>
+    <string>1.6.1</string>
     <key>CFBundleVersion</key>
-    <string>17</string>
+    <string>18</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key>
@@ -279,8 +279,14 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
     <true/>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
+EOF
+if [[ "${MAS_BUILD}" != "true" ]]; then
+cat >> "${CONTENTS_DIR}/Info.plist" << 'EOF'
     <key>NSAppleEventsUsageDescription</key>
     <string>MultiScreenDock uses System Events to open Finder windows, empty the Trash, or toggle Apple's native Dock auto-hide when requested.</string>
+EOF
+fi
+cat >> "${CONTENTS_DIR}/Info.plist" << 'EOF'
 </dict>
 </plist>
 EOF

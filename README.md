@@ -13,13 +13,13 @@
 
 **El Dock de macOS solo aparece en una pantalla.** MultiScreenDock mantiene una copia en vivo en cada monitor, también en pantallas apiladas arriba, donde el Dock del sistema no puede salir. [Guía breve en español](#español).
 
-## What's New in v1.6.0
+## What's New in v1.6.1
 
-- **Top Menu Bar on Extra Displays (`Show top menu bar on extra displays`):** Optional sleek top menu bar replicated on secondary monitors showing the active app's icon, live top-level menus (via Accessibility when granted, with graceful fallback), live clock, and quick MultiScreenDock settings access — automatically yielding when a display already shows macOS's native menu bar or hosts a top Dock.
-- **Persistent Floating Preferences Window (`Preferences… ⌘,`):** Clean, card-based settings window to tweak visibility, responsiveness, Dock edge position, continuous icon size slider (`20–64 pt`), appearance, folder stack style, active displays, and language without dismissing the menu on every click. Automatically opens when relaunched on a single-screen MacBook (preventing the camera notch from hiding the menu-bar icon).
-- **Native macOS Dock Spacers (`spacer-tile` & `small-spacer-tile`, PR #7 by `@neolytic`):** Preserves both regular and small blank Dock spacers across `persistent-apps` and `persistent-others` in Bottom, Left, and Right orientations while keeping 120 Hz wave magnification focal-point lock intact.
-- **Monocle Dimming Overlay Compatibility (PR #6 by `@neolytic`):** Ignores full-screen layer-0 dimming overlays from [Monocle](https://monocle.heyiam.dk/) so secondary Docks stay visible when inactive displays are dimmed.
-- **2,332 Automated CI Assertions:** Expanded test suite covering secondary menu bar geometry, Preferences window integration, Dock spacers, Monocle window filtering, vertical/horizontal wave math, and Mac App Store compliance.
+- **Reserve Dock Space for Maximized Windows (#8):** New optional setting (**Keep maximized windows above Always Visible Dock**) for direct/Homebrew builds using macOS Accessibility (`AXUIElement`) so standard maximized windows stop cleanly above an Always Visible Dock on secondary displays instead of extending underneath it (without touching native fullscreen apps or small windows).
+- **Hardened Auto-Updater Security:** Cryptographic Apple Developer ID + Team ID (`G387RJ72S5`) verification via `codesign -R` designated requirement and Gatekeeper `spctl --assess`, strict GitHub release host/asset filtering, pre-extraction ZIP path-traversal checks, anti-downgrade version validation, and concurrent stdout/stderr pipe handling with timeout.
+- **Secondary Menu Bar & Preferences Polish:** Async `AXUIElement` reading on a dedicated serial queue with `0.25 s` timeout and per-PID sharing across displays, lazy nested submenu loading, real shortcut modifier glyphs (`⌃`/`⌥`/`⇧`/`⌘`), live localized clock timer (respecting 12h/24h format), native top menu bar yielding + notch safe-area support, downward menu anchoring, scrollable Preferences window with dynamic Light/Dark Mode cards, and `⌘W`/`⌘Q`/`⌘,` shortcuts.
+- **Multi-Monitor Stability & Bug Fixes:** Fixed hover tooltip lingering over Dock spacers (#7), fixed monitor disconnect timer/event-monitor teardown, fixed internal drag-and-drop from Folder Stacks onto pinned Dock folders, async folder stack enumeration, sleep/idle polling pause, and Mac App Store sandbox hardening (silent stale bookmark refresh + sandbox-safe context menus).
+- **2,377 Automated CI Assertions:** Expanded test suite including an adversarial ad-hoc signature spoofing test, window space clamping tests across all 3 edges, notch spans, and shortcut formatting.
 
 ![MultiScreenDock mostrando el Dock en todos los monitores](docs/demo.gif)
 
@@ -58,7 +58,7 @@ brew install --cask multiscreendock
 
 ### Download a release
 
-1. Download [`MultiScreenDock-v1.6.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.6.0/MultiScreenDock-v1.6.0-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
+1. Download [`MultiScreenDock-v1.6.1-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.6.1/MultiScreenDock-v1.6.1-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
 2. Unzip it, move `MultiScreenDock.app` to `/Applications`, and open it.
 3. Official releases (`v1.3.2+`) are signed with an Apple **Developer ID Application** certificate (`G387RJ72S5`) and **notarized by Apple**, so macOS Gatekeeper opens them directly without warnings.
 
@@ -189,10 +189,9 @@ MultiScreenDock es una app de barra de menús, en Swift/AppKit, sin dependencias
 
 En pantallas apiladas o contiguas, cuando el borde activo comparte frontera con otro monitor, la barra espera un poco más en ese borde (90, 150 o 250 ms según la sensibilidad) para no abrirse cuando el cursor solo está de paso hacia la otra pantalla.
 
-**Novedades en v1.6.0:**
-- **Barra de menús superior en monitores extra:** Opción para mostrar una barra superior translúcida en monitores secundarios con el icono de la app activa, sus menús en vivo, reloj y acceso rápido a ajustes.
-- **Ventana flotante persistente de Preferencias (`Preferencias… ⌘,`):** Configura todos los ajustes (incluido el deslizador continuo de tamaño `20–64 pt` y monitores activos) en una sola ventana limpia sin que se cierre el menú en cada clic.
-- **Separadores nativos del Dock (`spacer-tile` y `small-spacer-tile`, PR #7 por `@neolytic`) y compatibilidad con *Monocle* (PR #6 por `@neolytic`):** Replica los huecos vacíos del Dock de macOS en las 3 orientaciones y evita que los overlays de atenuación de Monocle oculten los Docks secundarios.
+**Novedades en v1.6.1:**
+- **Reservar espacio del Dock para ventanas maximizadas (#8):** Nueva opción en builds directas/Homebrew para evitar que ventanas estándar maximizadas se extiendan por debajo de un Dock en modo *Siempre fijo y visible*.
+- **Endurecimiento de seguridad y estabilidad tras triple auditoría:** Verificación criptográfica Developer ID (`codesign -R` + `spctl`) en el auto-actualizador, lectura `AXUIElement` 100 % asíncrona con timeout y caché por PID, reloj en vivo respetando 12h/24h, cesión automática ante la barra nativa/notch, ventana de Preferencias con scroll y cambio dinámico Claro/Oscuro, corrección de tooltip en spacers (#7), arrastre interno entre pilas y carpetas, y limpieza de monitores al desconectar pantallas (`2.377` tests en verde).
 
 **Instalación.** Con Homebrew:
 
@@ -201,7 +200,7 @@ brew tap fgomsan/tap
 brew install --cask multiscreendock
 ```
 
-O descarga [`MultiScreenDock-v1.6.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.6.0/MultiScreenDock-v1.6.0-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
+O descarga [`MultiScreenDock-v1.6.1-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.6.1/MultiScreenDock-v1.6.1-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
 
 **Permisos.** No pide Accesibilidad ni Grabación de Pantalla. macOS pedirá permiso de Automatización al controlar el Finder (clic en el icono de Finder, ventana nueva, vaciar la Papelera) o System Events (ocultar automáticamente el Dock del sistema). Si rechazas System Events, ofrece abrir Ajustes del Sistema o confirmar explícitamente el reinicio del Dock.
 

@@ -1512,4 +1512,30 @@ enum L10n {
             zh: "启用应用实时菜单（文件、编辑、显示…）…"
         )
     }
+
+    static var reserveDockSpaceForWindows: String {
+        tr(
+            en: "Keep maximized windows above Always Visible Dock (Accessibility)",
+            es: "Evitar que ventanas maximizadas pasen bajo el Dock fijo",
+            fr: "Empêcher les fenêtres maximisées de passer sous le Dock fixe",
+            de: "Maximierte Fenster nicht unter festes Dock ausdehnen",
+            pt: "Impedir que janelas maximizadas passem sob o Dock fixo",
+            it: "Impedisci alle finestre massimizzate di andare sotto il Dock fisso",
+            ja: "最大化したウィンドウを常時表示Dockの上に収める",
+            zh: "防止最大化窗口延伸至固定程序坞下方"
+        )
+    }
+
+    static var menuBarMoreItems: String {
+        tr(
+            en: "More…",
+            es: "Más…",
+            fr: "Plus…",
+            de: "Mehr…",
+            pt: "Mais…",
+            it: "Altro…",
+            ja: "その他…",
+            zh: "更多…"
+        )
+    }
 }

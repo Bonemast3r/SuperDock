@@ -31,7 +31,35 @@ final class UpdateChecker {
                 return trimmed
             }
         }
-        return "1.6.0"
+        return "1.6.1"
+    }
+
+    static let codesignRequirementString =
+        "anchor apple generic and identifier \"\(DockSettings.bundleIdentifier)\" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"\(expectedTeamIdentifier)\""
+
+    static func isTrustedReleaseURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else {
+            return false
+        }
+        return host == "github.com" || host.hasSuffix(".github.com") || host.hasSuffix(".githubusercontent.com")
+    }
+
+    static func isExpectedReleaseAssetName(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower.hasPrefix("multiscreendock-") && lower.hasSuffix(".zip")
+    }
+
+    static func areZipEntryPathsSafe(_ entries: [String]) -> Bool {
+        guard !entries.isEmpty else { return false }
+        for raw in entries {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if trimmed.hasPrefix("/") || trimmed.hasPrefix("\\") { return false }
+            let components = trimmed.split(separator: "/")
+            if components.contains("..") { return false }
+        }
+        return true
     }
 
     // MARK: - Pure Testable Helpers
@@ -179,17 +207,20 @@ final class UpdateChecker {
                 let isDraft = (json["draft"] as? Bool) ?? false
                 let isPrerelease = (json["prerelease"] as? Bool) ?? false
                 let htmlURLString = (json["html_url"] as? String) ?? Self.releasesPageURL.absoluteString
-                let htmlURL = URL(string: htmlURLString) ?? Self.releasesPageURL
+                let candidateHTMLURL = URL(string: htmlURLString)
+                let htmlURL = (candidateHTMLURL != nil && Self.isTrustedReleaseURL(candidateHTMLURL!))
+                    ? candidateHTMLURL!
+                    : Self.releasesPageURL
                 let body = (json["body"] as? String) ?? ""
 
                 var zipURL: URL?
                 if let assets = json["assets"] as? [[String: Any]] {
                     for asset in assets {
                         if let name = asset["name"] as? String,
-                           name.lowercased().hasSuffix(".zip"),
+                           Self.isExpectedReleaseAssetName(name),
                            let dlStr = asset["browser_download_url"] as? String,
                            let parsed = URL(string: dlStr),
-                           parsed.scheme?.lowercased() == "https" {
+                           Self.isTrustedReleaseURL(parsed) {
                             zipURL = parsed
                             break
                         }
@@ -382,7 +413,8 @@ final class UpdateChecker {
                     try Self.extractVerifyAndReplaceApp(
                         archiveURL: archivePath,
                         extractDir: extractDir,
-                        targetAppURL: Bundle.main.bundleURL
+                        targetAppURL: Bundle.main.bundleURL,
+                        expectedVersion: release.version
                     )
                     try? fm.removeItem(at: stagingRoot)
 
@@ -400,10 +432,58 @@ final class UpdateChecker {
         }.resume()
     }
 
+    static func verifySignedBundle(
+        at extractedAppURL: URL,
+        expectedVersion: String? = nil,
+        requireGatekeeper: Bool = true
+    ) throws {
+        // 1. Cryptographic designated requirement check: must chain to Apple Developer ID Application
+        //    for exact bundle identifier + Team ID (G387RJ72S5). Rejects ad-hoc and spoofed executable names.
+        let verifyResult = try runProcess(
+            executable: "/usr/bin/codesign",
+            arguments: [
+                "--verify", "--deep", "--strict",
+                "-R=\(codesignRequirementString)",
+                extractedAppURL.path
+            ],
+            timeout: 20.0
+        )
+        guard verifyResult.exitCode == 0 else {
+            let detail = verifyResult.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw detail.isEmpty ? InstallError.untrustedSigningIdentity : InstallError.signatureVerificationFailed(detail)
+        }
+
+        // 2. Gatekeeper / Apple Notarization assessment
+        if requireGatekeeper {
+            let spctlResult = try runProcess(
+                executable: "/usr/sbin/spctl",
+                arguments: ["--assess", "--type", "execute", "--verbose=2", extractedAppURL.path],
+                timeout: 20.0
+            )
+            guard spctlResult.exitCode == 0 else {
+                throw InstallError.untrustedSigningIdentity
+            }
+        }
+
+        // 3. Info.plist Bundle Identifier & anti-downgrade version check
+        let plistURL = extractedAppURL.appendingPathComponent("Contents/Info.plist")
+        guard let plist = NSDictionary(contentsOf: plistURL),
+              (plist["CFBundleIdentifier"] as? String) == DockSettings.bundleIdentifier else {
+            throw InstallError.untrustedSigningIdentity
+        }
+        if let expectedVersion = expectedVersion {
+            guard let bundleVersion = plist["CFBundleShortVersionString"] as? String,
+                  !Self.isVersion(expectedVersion, newerThan: bundleVersion) else {
+                throw InstallError.untrustedSigningIdentity
+            }
+        }
+    }
+
     private static func extractVerifyAndReplaceApp(
         archiveURL: URL,
         extractDir: URL,
-        targetAppURL: URL
+        targetAppURL: URL,
+        expectedVersion: String? = nil
     ) throws {
         let fm = FileManager.default
         let parentDir = targetAppURL.deletingLastPathComponent()
@@ -411,9 +491,21 @@ final class UpdateChecker {
             throw InstallError.nonWritableInstallLocation
         }
 
+        // Pre-inspect ZIP entries to reject path traversal / absolute paths before extracting
+        let listResult = try runProcess(
+            executable: "/usr/bin/unzip",
+            arguments: ["-Z1", archiveURL.path],
+            timeout: 15.0
+        )
+        let entries = listResult.stdout.components(separatedBy: .newlines)
+        guard listResult.exitCode == 0, Self.areZipEntryPathsSafe(entries) else {
+            throw InstallError.invalidArchive
+        }
+
         let dittoResult = try runProcess(
             executable: "/usr/bin/ditto",
-            arguments: ["-x", "-k", archiveURL.path, extractDir.path]
+            arguments: ["-x", "-k", archiveURL.path, extractDir.path],
+            timeout: 30.0
         )
         guard dittoResult.exitCode == 0 else {
             throw InstallError.invalidArchive
@@ -430,33 +522,9 @@ final class UpdateChecker {
             throw InstallError.invalidArchive
         }
 
-        // 1. Strict deep code-signature integrity check
-        let verifyResult = try runProcess(
-            executable: "/usr/bin/codesign",
-            arguments: ["--verify", "--deep", "--strict", extractedAppURL.path]
-        )
-        guard verifyResult.exitCode == 0 else {
-            throw InstallError.signatureVerificationFailed(verifyResult.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
+        try verifySignedBundle(at: extractedAppURL, expectedVersion: expectedVersion, requireGatekeeper: true)
 
-        // 2. Pin exact Bundle Identifier and Apple Developer TeamIdentifier (G387RJ72S5)
-        let infoResult = try runProcess(
-            executable: "/usr/bin/codesign",
-            arguments: ["-dv", "--verbose=2", extractedAppURL.path]
-        )
-        let meta = infoResult.stderr
-        guard meta.contains("Identifier=\(DockSettings.bundleIdentifier)"),
-              meta.contains("TeamIdentifier=\(expectedTeamIdentifier)") else {
-            throw InstallError.untrustedSigningIdentity
-        }
-
-        let plistURL = extractedAppURL.appendingPathComponent("Contents/Info.plist")
-        guard let plist = NSDictionary(contentsOf: plistURL),
-              (plist["CFBundleIdentifier"] as? String) == DockSettings.bundleIdentifier else {
-            throw InstallError.untrustedSigningIdentity
-        }
-
-        // 3. Atomic swap of the .app bundle
+        // Atomic swap of the .app bundle
         _ = try fm.replaceItemAt(
             targetAppURL,
             withItemAt: extractedAppURL,
@@ -465,9 +533,10 @@ final class UpdateChecker {
         )
     }
 
-    private static func runProcess(
+    static func runProcess(
         executable: String,
-        arguments: [String]
+        arguments: [String],
+        timeout: TimeInterval = 30.0
     ) throws -> (exitCode: Int32, stdout: String, stderr: String) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: executable)
@@ -476,10 +545,39 @@ final class UpdateChecker {
         let errPipe = Pipe()
         proc.standardOutput = outPipe
         proc.standardError = errPipe
+
+        var outData = Data()
+        var errData = Data()
+        let readGroup = DispatchGroup()
+        let exitSem = DispatchSemaphore(value: 0)
+
+        proc.terminationHandler = { _ in
+            exitSem.signal()
+        }
+
         try proc.run()
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
+
+        // Drain stdout and stderr concurrently to prevent pipe-buffer deadlock
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+
+        if exitSem.wait(timeout: .now() + timeout) == .timedOut {
+            proc.terminate()
+            _ = exitSem.wait(timeout: .now() + 2.0)
+            try? outPipe.fileHandleForReading.close()
+            try? errPipe.fileHandleForReading.close()
+            return (-1, "", "Process timed out after \(Int(timeout))s")
+        }
+
+        _ = readGroup.wait(timeout: .now() + 5.0)
         return (
             proc.terminationStatus,
             String(data: outData, encoding: .utf8) ?? "",

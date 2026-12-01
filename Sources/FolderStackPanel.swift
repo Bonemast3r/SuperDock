@@ -394,7 +394,7 @@ final class DraggableStackItemControl: NSView, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        context == .withinApplication ? .generic : [.copy, .move, .link, .generic]
+        [.copy, .move, .link, .generic]
     }
 
     func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
@@ -492,6 +492,8 @@ final class FolderStackController {
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
     private var workspaceObserversInstalled = false
+    private let ioQueue = DispatchQueue(label: "io.github.fgomsan.MultiScreenDock.folderstack.io", qos: .userInitiated)
+    private var directoryLoadToken: Int = 0
 
     private init() {}
 
@@ -553,35 +555,45 @@ final class FolderStackController {
             return
         }
 
-        // Probe read access upfront; if TCC denies ~/Downloads, fall back seamlessly to opening in Finder
+        // Enumerate directory on a background queue with cancellation token so huge/network folders never freeze the main thread
         let cfg = dockConfig ?? DockFolderStackConfig.parse(from: [:], folderURL: folderURL)
-        let entries: [FolderStackEntry]
-        do {
-            entries = try FolderStackEngine.readDirectoryEntries(at: folderURL, sortOrder: cfg.sortOrder)
-        } catch {
-            dismiss(animated: false)
-            openInFinder(folderURL)
-            return
+        directoryLoadToken &+= 1
+        let token = directoryLoadToken
+
+        ioQueue.async { [weak self] in
+            let result: Result<[FolderStackEntry], Error> = Result {
+                try FolderStackEngine.readDirectoryEntries(at: folderURL, sortOrder: cfg.sortOrder)
+            }
+            DispatchQueue.main.async {
+                guard let self = self, self.directoryLoadToken == token else { return }
+                switch result {
+                case .failure:
+                    self.dismiss(animated: false)
+                    self.openInFinder(folderURL)
+                case .success(let entries):
+                    self.dismiss(animated: false)
+                    self.directoryLoadToken = token
+                    self.installWorkspaceObserversIfNeeded()
+
+                    self.activeBarPanel = barPanel
+                    barPanel?.isFolderStackOpen = true
+                    self.rootFolderURL = folderURL
+                    self.navigationStack = [(url: folderURL, title: title)]
+                    self.currentDockConfig = cfg
+                    self.currentAnchorScreenRect = anchorScreenRect
+                    self.currentScreen = screen ?? NSScreen.main
+                    self.sessionStyleOverride = nil
+
+                    self.renderCurrentFolder(preloadedEntries: entries, animated: true)
+                    self.installClickOutsideMonitors()
+                }
+            }
         }
-
-        dismiss(animated: false)
-        installWorkspaceObserversIfNeeded()
-
-        activeBarPanel = barPanel
-        barPanel?.isFolderStackOpen = true
-        rootFolderURL = folderURL
-        navigationStack = [(url: folderURL, title: title)]
-        currentDockConfig = cfg
-        currentAnchorScreenRect = anchorScreenRect
-        currentScreen = screen ?? NSScreen.main
-        sessionStyleOverride = nil
-
-        renderCurrentFolder(preloadedEntries: entries, animated: true)
-        installClickOutsideMonitors()
     }
 
     func dismiss(animated: Bool) {
         guard !isDraggingFile else { return }
+        directoryLoadToken &+= 1
         removeClickOutsideMonitors()
         if let bar = activeBarPanel {
             bar.isFolderStackOpen = false
@@ -624,18 +636,26 @@ final class FolderStackController {
         }
 
         let sortOrder = currentDockConfig?.sortOrder ?? .name
-        let entries: [FolderStackEntry]
-        if let preloaded = preloadedEntries {
-            entries = preloaded
-        } else {
-            do {
-                entries = try FolderStackEngine.readDirectoryEntries(at: current.url, sortOrder: sortOrder)
-            } catch {
-                let target = current.url
-                dismiss(animated: false)
-                openInFinder(target)
-                return
+        guard let entries = preloadedEntries else {
+            let targetURL = current.url
+            directoryLoadToken &+= 1
+            let token = directoryLoadToken
+            ioQueue.async { [weak self] in
+                let result: Result<[FolderStackEntry], Error> = Result {
+                    try FolderStackEngine.readDirectoryEntries(at: targetURL, sortOrder: sortOrder)
+                }
+                DispatchQueue.main.async {
+                    guard let self = self, self.directoryLoadToken == token else { return }
+                    switch result {
+                    case .failure:
+                        self.dismiss(animated: false)
+                        self.openInFinder(targetURL)
+                    case .success(let loaded):
+                        self.renderCurrentFolder(preloadedEntries: loaded, animated: animated)
+                    }
+                }
             }
+            return
         }
 
         let isSubfolder = navigationStack.count > 1

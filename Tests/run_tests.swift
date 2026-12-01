@@ -1201,6 +1201,116 @@ func testSecondaryMenuBarGeometryAndPreferencesWindowIntegration() {
     expect(titles.contains(L10n.showSecondaryMenuBar), "Menu must include Show Top Menu Bar on Extra Displays item")
 }
 
+// 22. v1.6.1 Adversarial Audit Hardening: Updater Security, Window Space Reservation (Issue #8), Notch & Silent Bookmark
+func testV161AuditHardeningAndWindowSpaceReservation() {
+    // 1. Trusted release host, asset naming, and ZIP traversal checks
+    expect(UpdateChecker.isTrustedReleaseURL(URL(string: "https://github.com/fgomsan/MultiScreenDock/releases/download/v1.6.1/MultiScreenDock-v1.6.1-macOS.zip")!), "github.com HTTPS must be trusted")
+    expect(UpdateChecker.isTrustedReleaseURL(URL(string: "https://objects.githubusercontent.com/github-production-release-asset/foo.zip")!), "githubusercontent.com HTTPS must be trusted")
+    expect(!UpdateChecker.isTrustedReleaseURL(URL(string: "http://github.com/fgomsan/MultiScreenDock/releases")!), "HTTP github.com must be rejected")
+    expect(!UpdateChecker.isTrustedReleaseURL(URL(string: "https://github.com.evil.example/MultiScreenDock.zip")!), "Lookalike host must be rejected")
+    expect(!UpdateChecker.isTrustedReleaseURL(URL(string: "https://attacker.example/MultiScreenDock.zip")!), "Unrelated HTTPS host must be rejected")
+
+    expect(UpdateChecker.isExpectedReleaseAssetName("MultiScreenDock-v1.6.1-macOS.zip"), "Expected release zip name must match")
+    expect(!UpdateChecker.isExpectedReleaseAssetName("checksums.zip"), "Non-app zip asset must be rejected")
+    expect(!UpdateChecker.isExpectedReleaseAssetName("MultiScreenDock-v1.6.1.dmg"), "Non-zip asset must be rejected")
+
+    expect(UpdateChecker.areZipEntryPathsSafe(["MultiScreenDock.app/", "MultiScreenDock.app/Contents/Info.plist"]), "Safe ZIP paths must pass")
+    expect(!UpdateChecker.areZipEntryPathsSafe(["../evil.app/Contents/MacOS/x"]), "Relative parent traversal must be rejected")
+    expect(!UpdateChecker.areZipEntryPathsSafe(["/Applications/MultiScreenDock.app"]), "Absolute ZIP path must be rejected")
+    expect(!UpdateChecker.areZipEntryPathsSafe([]), "Empty ZIP entry list must be rejected")
+
+    // 2. Adversarial TeamIdentifier spoofing regression test (ad-hoc signed bundle with spoofed executable name)
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("msd-adv-test-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+    let fakeApp = tmpDir.appendingPathComponent("MultiScreenDock.app", isDirectory: true)
+    let fakeMacOS = fakeApp.appendingPathComponent("Contents/MacOS", isDirectory: true)
+    let spoofedExecName = "MultiScreenDock-TeamIdentifier=G387RJ72S5"
+    do {
+        try FileManager.default.createDirectory(at: fakeMacOS, withIntermediateDirectories: true)
+        let execURL = fakeMacOS.appendingPathComponent(spoofedExecName)
+        try "#!/bin/sh\nexit 0\n".write(to: execURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: execURL.path)
+        let infoPlist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+          <key>CFBundleIdentifier</key><string>io.github.fgomsan.MultiScreenDock</string>
+          <key>CFBundleExecutable</key><string>\(spoofedExecName)</string>
+          <key>CFBundleShortVersionString</key><string>9.9.9</string>
+        </dict></plist>
+        """
+        try infoPlist.write(to: fakeApp.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
+        _ = try UpdateChecker.runProcess(executable: "/usr/bin/codesign", arguments: ["--force", "--sign", "-", fakeApp.path])
+        var rejected = false
+        do {
+            try UpdateChecker.verifySignedBundle(at: fakeApp, expectedVersion: "1.6.1", requireGatekeeper: false)
+        } catch {
+            rejected = true
+        }
+        expect(rejected, "Ad-hoc bundle spoofing TeamIdentifier in executable name MUST be rejected by verifySignedBundle")
+    } catch {
+        expect(false, "Adversarial fixture setup failed: \(error)")
+    }
+
+    // 3. Silent bookmark refresh must not fire onChange (prevents swift_once deadlock)
+    let suiteName = "io.github.fgomsan.MultiScreenDock.tests.v161.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let s = DockSettings(defaults: defaults)
+    var onChangeCalls = 0
+    s.onChange = { onChangeCalls += 1 }
+    let sampleBookmark = Data([0x01, 0x02, 0x03, 0x04])
+    s.saveRefreshedBookmarkSilently(sampleBookmark)
+    expect(s.dockPlistBookmarkData == sampleBookmark, "Silent bookmark save must persist data")
+    expect(onChangeCalls == 0, "Silent bookmark save must NOT trigger onChange")
+
+    // 4. AX shortcut modifier formatting
+    expect(LiveAppMenuIntrospector.formatShortcut(cmdChar: "S", modifiersMask: 0) == "⌘S", "Default modifier must be ⌘")
+    expect(LiveAppMenuIntrospector.formatShortcut(cmdChar: "S", modifiersMask: 0x01) == "⇧⌘S", "Shift+Cmd must format as ⇧⌘S")
+    expect(LiveAppMenuIntrospector.formatShortcut(cmdChar: "I", modifiersMask: 0x02) == "⌥⌘I", "Option+Cmd must format as ⌥⌘I")
+    expect(LiveAppMenuIntrospector.formatShortcut(cmdChar: "A", modifiersMask: 0x05) == "⌃⇧⌘A", "Ctrl+Shift+Cmd must format as ⌃⇧⌘A")
+    expect(LiveAppMenuIntrospector.formatShortcut(cmdChar: "Q", modifiersMask: 0x08) == "Q", "NoCommand bit (0x08) must omit ⌘")
+
+    // 5. Notch-aware secondary menu bar spans
+    let notchScreen = NSRect(x: 0, y: 0, width: 1728, height: 1117)
+    let notchBar = SecondaryMenuBarLayoutMath.menuBarFrame(screenFrame: notchScreen, height: 28, safeAreaTopInset: 37)
+    expect(notchBar.height == 37, "Menu bar height must expand to 37 pt safeAreaTopInset on notched displays")
+    let spans = SecondaryMenuBarLayoutMath.usableTopSpans(screenFrame: notchScreen, safeAreaTopInset: 37, auxiliaryLeftWidth: 740, auxiliaryRightWidth: 740)
+    expect(spans.leftMaxX == 740 && spans.rightMinX == 988, "Notch usableTopSpans must reserve central camera gap")
+
+    // 6. Issue #8 Window Space Reservation math across Bottom, Left, and Right edges
+    let secScreen = NSRect(x: 2560, y: 0, width: 2560, height: 1440)
+    let maxWin = NSRect(x: 2560, y: 0, width: 2560, height: 1412)
+    let clampedBottom = DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: maxWin, screenFrame: secScreen, dockThickness: 58, edge: .bottom, margin: 6)
+    expect(clampedBottom != nil, "Maximized window extending under bottom Dock must be clamped")
+    if let cb = clampedBottom {
+        expect(abs(cb.minY - 66) < 0.01, "Clamped bottom window minY must equal dockThickness(58)+margin(6)+2 = 66 (got \(cb.minY))")
+        expect(abs(cb.maxY - maxWin.maxY) < 1.0, "Clamped bottom window top edge must remain unchanged")
+    }
+    let smallWin = NSRect(x: 2700, y: 10, width: 800, height: 500)
+    expect(
+        DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: smallWin, screenFrame: secScreen, dockThickness: 58, edge: .bottom, margin: 6) == nil,
+        "Small non-maximized window (<55% screen height) must not be forcibly resized"
+    )
+    let clearWin = NSRect(x: 2560, y: 80, width: 2560, height: 1300)
+    expect(
+        DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: clearWin, screenFrame: secScreen, dockThickness: 58, edge: .bottom, margin: 6) == nil,
+        "Window already clearing the bottom Dock must not be modified"
+    )
+    let clampedLeft = DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: maxWin, screenFrame: secScreen, dockThickness: 58, edge: .left, margin: 6)
+    expect(clampedLeft != nil && abs(clampedLeft!.minX - 2626) < 0.01, "Maximized window under left Dock must shift right by 66 pt")
+    let clampedRight = DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: maxWin, screenFrame: secScreen, dockThickness: 58, edge: .right, margin: 6)
+    expect(clampedRight != nil && abs(clampedRight!.maxX - (2560 + 2560 - 66)) < 0.01, "Maximized window under right Dock must trim right edge by 66 pt")
+
+    // 7. Localization completeness for new v1.6.1 strings
+    for lang in AppLanguage.allCases where lang != .system {
+        L10n.overrideLanguageForTesting = lang
+        expect(!L10n.reserveDockSpaceForWindows.isEmpty, "reserveDockSpaceForWindows empty for \(lang)")
+        expect(!L10n.menuBarMoreItems.isEmpty, "menuBarMoreItems empty for \(lang)")
+    }
+    L10n.overrideLanguageForTesting = nil
+}
+
 @main
 struct TestRunner {
     static func main() {
@@ -1225,6 +1335,7 @@ struct TestRunner {
         testMacAppStoreMenuComplianceAndSandboxFallbackApps()
         testDockSpacerTilesParsingAndLayout()
         testSecondaryMenuBarGeometryAndPreferencesWindowIntegration()
+        testV161AuditHardeningAndWindowSpaceReservation()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {

@@ -26,10 +26,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         Self.shared = self
         NSApp.setActivationPolicy(.accessory)
+        installMinimalMainMenu()
 
         DistributedNotificationCenter.default().addObserver(
             self,
-            selector: #selector(openPreferencesWindow),
+            selector: #selector(openPreferencesWindow(_:)),
             name: Self.showPreferencesNotification,
             object: nil
         )
@@ -48,10 +49,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         MultiScreenController.shared.start()
 
         // On a single-screen MacBook (where the camera notch often hides extra menu bar items),
-        // open the Preferences window on launch so the user always sees immediate visual feedback.
-        if NSScreen.screens.count <= 1 {
+        // open Preferences on manual launch so the user sees immediate feedback without stealing focus at login.
+        if NSScreen.screens.count <= 1 && !DockSettings.shared.launchAtLogin {
             PreferencesWindowController.shared.showWindow()
         }
+    }
+
+    private func installMinimalMainMenu() {
+        let mainMenu = NSMenu(title: "MainMenu")
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "MultiScreenDock")
+        let prefsItem = NSMenuItem(title: L10n.openPreferencesWindow, action: #selector(openPreferencesWindow(_:)), keyEquivalent: ",")
+        prefsItem.target = self
+        appMenu.addItem(prefsItem)
+        appMenu.addItem(.separator())
+        appMenu.addItem(NSMenuItem(title: L10n.quitApp, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -136,7 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let prefsItem = NSMenuItem(
             title: L10n.openPreferencesWindow,
-            action: #selector(openPreferencesWindow),
+            action: #selector(openPreferencesWindow(_:)),
             keyEquivalent: includeShortcuts ? "," : ""
         )
         prefsItem.target = self
@@ -154,6 +176,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         secMenuBarItem.target = self
         secMenuBarItem.state = settings.showSecondaryMenuBar ? .on : .off
         menu.addItem(secMenuBarItem)
+
+        if !DockSettings.effectiveIsSandboxed && !DockSettings.effectiveIsAppStoreBuild {
+            let reserveSpaceItem = NSMenuItem(
+                title: L10n.reserveDockSpaceForWindows,
+                action: #selector(toggleReserveDockSpace),
+                keyEquivalent: ""
+            )
+            reserveSpaceItem.target = self
+            reserveSpaceItem.state = settings.reserveDockSpaceForWindows ? .on : .off
+            reserveSpaceItem.isEnabled = (settings.visibilityMode == .alwaysVisible)
+            menu.addItem(reserveSpaceItem)
+        }
 
         menu.addItem(.separator())
 
@@ -486,12 +520,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Menu Actions
 
-    @objc private func openPreferencesWindow() {
+    @objc private func openPreferencesWindow(_ sender: Any? = nil) {
         PreferencesWindowController.shared.showWindow()
     }
 
     @objc private func toggleSecondaryMenuBar() {
         DockSettings.shared.showSecondaryMenuBar.toggle()
+    }
+
+    @objc private func toggleReserveDockSpace() {
+        let newValue = !DockSettings.shared.reserveDockSpaceForWindows
+        DockSettings.shared.reserveDockSpaceForWindows = newValue
+        if newValue && !LiveAppMenuIntrospector.isAccessibilityTrusted {
+            LiveAppMenuIntrospector.promptForAccessibilityTrust()
+        }
     }
 
     @objc private func selectModeAutoHide() {

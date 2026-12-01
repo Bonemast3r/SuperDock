@@ -83,12 +83,16 @@ final class MultiScreenController {
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
     private var pollTimer: Timer?
+    private var clockTimer: Timer?
+    private var isScreensAsleep: Bool = false
+    private var workspaceDebounceWorkItem: DispatchWorkItem?
     private var lastNativeInsetsSignature: String = ""
     private var lastMouseEvalTime: CFAbsoluteTime = 0
 
     private init() {}
 
     func start() {
+        DockSettings.shared.migrateLegacyDisabledScreenKeysIfNeeded()
         DockSettings.shared.onChange = { [weak self] in
             self?.cancelAllPendingTransitions()
             self?.refreshAll(forceLayout: true)
@@ -109,6 +113,8 @@ final class MultiScreenController {
         for name in wsEvents {
             wsnc.addObserver(self, selector: #selector(handleWorkspaceEvent), name: name, object: nil)
         }
+        wsnc.addObserver(self, selector: #selector(handleScreensDidSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        wsnc.addObserver(self, selector: #selector(handleScreensDidWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
 
         DistributedNotificationCenter.default().addObserver(
             self,
@@ -124,6 +130,12 @@ final class MultiScreenController {
         }
         timer.tolerance = 0.25
         pollTimer = timer
+
+        let cTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
+            self?.clockTick()
+        }
+        cTimer.tolerance = 5.0
+        clockTimer = cTimer
     }
 
     private func syncMouseMonitors(shouldListen: Bool) {
@@ -194,15 +206,72 @@ final class MultiScreenController {
     }
 
     @objc private func handleWorkspaceEvent() {
-        refreshAll(forceLayout: false)
+        workspaceDebounceWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.refreshAll(forceLayout: false)
+        }
+        workspaceDebounceWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
+    }
+
+    @objc private func handleScreensDidSleep() {
+        isScreensAsleep = true
+    }
+
+    @objc private func handleScreensDidWake() {
+        isScreensAsleep = false
+        clockTick()
+        refreshAll(forceLayout: true)
+    }
+
+    private func clockTick() {
+        guard !isScreensAsleep, !menuBarsByScreenKey.isEmpty else { return }
+        for bar in menuBarsByScreenKey.values where bar.isVisible {
+            bar.updateClockOnly()
+        }
     }
 
     @objc private func handleSystemAppearanceChange() {
         refreshAll(forceLayout: false)
     }
 
+    private func triggerWindowSpaceReservationIfNeeded(screens: [NSScreen]) {
+        let settings = DockSettings.shared
+        guard settings.visibilityMode == .alwaysVisible,
+              settings.reserveDockSpaceForWindows else {
+            return
+        }
+        let edge = settings.effectiveDockEdge()
+        let avoidOverlap = settings.avoidNativeDockOverlap
+        var specs: [(frame: NSRect, thickness: CGFloat)] = []
+        for screen in screens where settings.isScreenEnabled(screen) {
+            let suppressedByNative = avoidOverlap && DockLayoutMath.isNativeDockVisible(
+                on: edge,
+                screenFrame: screen.frame,
+                visibleFrame: screen.visibleFrame
+            )
+            if suppressedByNative { continue }
+            let key = settings.runtimeScreenKey(for: screen)
+            let thickness = panelsByScreenKey[key]?.currentDockThickness ?? max(44.0, settings.iconSize + 18.0)
+            specs.append((frame: screen.frame, thickness: thickness))
+        }
+        guard !specs.isEmpty else { return }
+        DockWindowSpaceReserver.shared.adjustFrontmostWindowIfNeeded(
+            screens: screens,
+            eligibleDockThicknessByScreenFrame: specs,
+            edge: edge,
+            bottomMargin: settings.bottomMargin
+        )
+    }
+
     private func periodicTick() {
-        let plistChanged = DockModelReader.shared.checkPlistChangedAndReloadIfNeeded()
+        guard !isScreensAsleep else { return }
+
+        let settings = DockSettings.shared
+        let screens = NSScreen.screens
+        let hasAnyEnabledScreen = screens.contains { settings.isScreenEnabled($0) }
+
+        let plistChanged = hasAnyEnabledScreen && DockModelReader.shared.checkPlistChangedAndReloadIfNeeded()
         let sig = computeNativeInsetsSignature()
         if plistChanged || sig != lastNativeInsetsSignature {
             lastNativeInsetsSignature = sig
@@ -210,10 +279,11 @@ final class MultiScreenController {
             return
         }
 
-        let settings = DockSettings.shared
+        // Skip expensive CGWindowListCopyWindowInfo polling when no display is enabled
+        guard hasAnyEnabledScreen else { return }
+
         let mode = settings.visibilityMode
         if mode == .smartAutoHide || !settings.showOverFullScreen {
-            let screens = NSScreen.screens
             let windowRects = DockWindowOverlapDetector.currentStandardWindowRectsInAppKit(screens: screens)
             let currentFullscreen = settings.showOverFullScreen
                 ? Set<String>()
@@ -225,6 +295,10 @@ final class MultiScreenController {
                 refreshAll(forceLayout: false)
                 return
             }
+        }
+
+        if mode == .alwaysVisible && settings.reserveDockSpaceForWindows {
+            triggerWindowSpaceReservationIfNeeded(screens: screens)
         }
 
         if !cachedAutoHideScreens.isEmpty {
@@ -314,11 +388,13 @@ final class MultiScreenController {
             let screen: NSScreen
             let key: String
             let eligible: Bool
+            let menuBarEligible: Bool
             let hasBelow: Bool
         }
 
         let needWindowScan = (mode == .smartAutoHide) || !settings.showOverFullScreen
-        let windowRects = needWindowScan
+        let hasAnyEnabledScreen = screens.contains { settings.isScreenEnabled($0) }
+        let windowRects = (needWindowScan && hasAnyEnabledScreen)
             ? DockWindowOverlapDetector.currentStandardWindowRectsInAppKit(screens: screens)
             : []
         fullscreenSuppressedScreenKeys = settings.showOverFullScreen
@@ -336,10 +412,18 @@ final class MultiScreenController {
             )
             let suppressedByFullscreen = !settings.showOverFullScreen && fullscreenSuppressedScreenKeys.contains(key)
             let hasBelow = DockLayoutMath.hasAdjacentMonitor(on: activeEdge, targetFrame: screen.frame, among: allFrames)
+            // Secondary top menu bar eligibility is decoupled from the Dock edge and automatically yields
+            // whenever macOS is already displaying a native top menu bar on that screen.
+            let nativeTopBarVisible = SecondaryMenuBarLayoutMath.isNativeTopMenuBarVisible(
+                screenFrame: screen.frame,
+                visibleFrame: screen.visibleFrame
+            )
+            let menuBarEligible = settings.showSecondaryMenuBar && enabled && !suppressedByFullscreen && !nativeTopBarVisible
             return ScreenPlan(
                 screen: screen,
                 key: key,
                 eligible: enabled && !suppressedByNativeDock && !suppressedByFullscreen,
+                menuBarEligible: menuBarEligible,
                 hasBelow: hasBelow
             )
         }
@@ -357,24 +441,7 @@ final class MultiScreenController {
             let screen = plan.screen
             let key = plan.key
 
-            if !plan.eligible {
-                cancelPendingTransitions(for: key)
-                panelsByScreenKey[key]?.conceal(animated: false)
-                hintsByScreenKey[key]?.orderOut(nil)
-                menuBarsByScreenKey[key]?.orderOut(nil)
-                continue
-            }
-
-            let panel: DockBarPanel
-            if let existing = panelsByScreenKey[key] {
-                panel = existing
-            } else {
-                panel = DockBarPanel(screen: screen)
-                panelsByScreenKey[key] = panel
-            }
-            panel.updateContentAndGeometry(items: items, on: screen, forceLayout: forceLayout)
-
-            if settings.showSecondaryMenuBar {
+            if plan.menuBarEligible {
                 let menuBar: SecondaryMenuBarPanel
                 if let existingBar = menuBarsByScreenKey[key] {
                     menuBar = existingBar
@@ -386,9 +453,26 @@ final class MultiScreenController {
                 if !menuBar.isVisible {
                     menuBar.orderFrontRegardless()
                 }
-            } else {
-                menuBarsByScreenKey[key]?.orderOut(nil)
+            } else if let existingBar = menuBarsByScreenKey.removeValue(forKey: key) {
+                existingBar.orderOut(nil)
+                existingBar.close()
             }
+
+            if !plan.eligible {
+                cancelPendingTransitions(for: key)
+                panelsByScreenKey[key]?.conceal(animated: false)
+                hintsByScreenKey[key]?.orderOut(nil)
+                continue
+            }
+
+            let panel: DockBarPanel
+            if let existing = panelsByScreenKey[key] {
+                panel = existing
+            } else {
+                panel = DockBarPanel(screen: screen)
+                panelsByScreenKey[key] = panel
+            }
+            panel.updateContentAndGeometry(items: items, on: screen, forceLayout: forceLayout)
         }
 
         if mode == .smartAutoHide && !eligiblePlans.isEmpty {
@@ -431,9 +515,10 @@ final class MultiScreenController {
             }
         }
 
-        // Limpiar monitores desconectados
+        // Limpiar monitores desconectados (siempre pasar por tearDown() para liberar event monitors y timer 120 Hz)
         for (key, panel) in panelsByScreenKey where !activeKeys.contains(key) {
             cancelPendingTransitions(for: key)
+            panel.tearDown()
             panel.orderOut(nil)
             panel.close()
             panelsByScreenKey.removeValue(forKey: key)
@@ -449,6 +534,7 @@ final class MultiScreenController {
             menuBarsByScreenKey.removeValue(forKey: key)
         }
 
+        triggerWindowSpaceReservationIfNeeded(screens: screens)
         PreferencesWindowController.shared.refreshIfVisible()
         lastNativeInsetsSignature = computeNativeInsetsSignature()
     }

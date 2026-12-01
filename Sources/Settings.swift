@@ -151,9 +151,12 @@ final class DockSettings {
         static let appearanceMode = "appearanceMode"
         static let dockPosition = "dockPosition"
         static let showSecondaryMenuBar = "showSecondaryMenuBar"
+        static let reserveDockSpaceForWindows = "reserveDockSpaceForWindows"
         static let dockPlistBookmarkData = "dockPlistBookmarkData"
         static let didMigrateFullScreenDefaultV143 = "didMigrateFullScreenDefaultV143"
     }
+
+    private static let appleDockDefaults = UserDefaults(suiteName: "com.apple.dock")
 
     var onChange: (() -> Void)?
 
@@ -178,7 +181,8 @@ final class DockSettings {
             Keys.folderStackStyle: FolderStackStylePreference.dockDefault.rawValue,
             Keys.appearanceMode: DockAppearanceMode.system.rawValue,
             Keys.dockPosition: DockPositionPreference.system.rawValue,
-            Keys.showSecondaryMenuBar: false
+            Keys.showSecondaryMenuBar: false,
+            Keys.reserveDockSpaceForWindows: false
         ])
         if !defaults.bool(forKey: Keys.didMigrateFullScreenDefaultV143) {
             defaults.set(true, forKey: Keys.didMigrateFullScreenDefaultV143)
@@ -187,13 +191,13 @@ final class DockSettings {
     }
 
     static func readNativeTileSize() -> Double? {
-        guard let appleDock = UserDefaults(suiteName: "com.apple.dock") else { return nil }
+        guard let appleDock = appleDockDefaults else { return nil }
         let val = appleDock.double(forKey: "tilesize")
         return (val >= 20 && val <= 80) ? val : nil
     }
 
     static func readNativeDockEdge() -> DockScreenEdge {
-        guard let appleDock = UserDefaults(suiteName: "com.apple.dock"),
+        guard let appleDock = appleDockDefaults,
               let raw = appleDock.string(forKey: "orientation")?.lowercased() else {
             return .bottom
         }
@@ -390,6 +394,14 @@ final class DockSettings {
         }
     }
 
+    var reserveDockSpaceForWindows: Bool {
+        get { defaults.bool(forKey: Keys.reserveDockSpaceForWindows) }
+        set {
+            defaults.set(newValue, forKey: Keys.reserveDockSpaceForWindows)
+            onChange?()
+        }
+    }
+
     var dockPlistBookmarkData: Data? {
         get { defaults.data(forKey: Keys.dockPlistBookmarkData) }
         set {
@@ -400,6 +412,11 @@ final class DockSettings {
             }
             onChange?()
         }
+    }
+
+    /// Persists a refreshed security-scoped bookmark without firing `onChange` (prevents `swift_once` re-entrancy during `DockModelReader.init`).
+    func saveRefreshedBookmarkSilently(_ data: Data) {
+        defaults.set(data, forKey: Keys.dockPlistBookmarkData)
     }
 
     func effectiveDockEdge(nativeEdgeOverride: DockScreenEdge? = nil) -> DockScreenEdge {
@@ -568,13 +585,28 @@ final class DockSettings {
         }
         let legacyKey = legacyScreenKey(for: screen)
         if legacyKey != info.effectiveKey && current.contains(legacyKey) {
-            var migrated = current
-            migrated.remove(legacyKey)
-            migrated.insert(info.effectiveKey)
-            defaults.set(Array(migrated), forKey: Keys.disabledScreens)
             return false
         }
         return true
+    }
+
+    func migrateLegacyDisabledScreenKeysIfNeeded(screens: [NSScreen] = NSScreen.screens) {
+        let current = disabledScreens
+        guard !current.isEmpty else { return }
+        var migrated = current
+        var changed = false
+        for screen in screens {
+            let info = persistentScreenKeyInfo(for: screen)
+            let legacyKey = legacyScreenKey(for: screen)
+            if legacyKey != info.effectiveKey && migrated.contains(legacyKey) {
+                migrated.remove(legacyKey)
+                migrated.insert(info.effectiveKey)
+                changed = true
+            }
+        }
+        if changed {
+            defaults.set(Array(migrated), forKey: Keys.disabledScreens)
+        }
     }
 
     func toggleScreen(_ screen: NSScreen) {
@@ -615,8 +647,7 @@ final class DockSettings {
     // MARK: - Native Apple Dock Autohide Control
 
     var isNativeDockAutohideEnabled: Bool {
-        let appleDock = UserDefaults(suiteName: "com.apple.dock")
-        return appleDock?.bool(forKey: "autohide") ?? false
+        Self.appleDockDefaults?.bool(forKey: "autohide") ?? false
     }
 
     func setNativeDockAutohide(_ enabled: Bool) {

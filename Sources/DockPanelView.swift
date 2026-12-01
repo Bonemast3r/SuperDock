@@ -628,11 +628,18 @@ final class DockTileView: NSView {
         let menu = NSMenu(title: item.label)
         menu.autoenablesItems = false
 
+        let isSandboxed = DockSettings.effectiveIsSandboxed
         switch item.kind {
         case .finder:
-            let newWin = NSMenuItem(title: L10n.newFinderWindow, action: #selector(ctxNewFinderWindow), keyEquivalent: "")
-            newWin.target = self
-            menu.addItem(newWin)
+            if !isSandboxed {
+                let newWin = NSMenuItem(title: L10n.newFinderWindow, action: #selector(ctxNewFinderWindow), keyEquivalent: "")
+                newWin.target = self
+                menu.addItem(newWin)
+            } else {
+                let openItem = NSMenuItem(title: L10n.openApp("Finder"), action: #selector(ctxOpenPrimary), keyEquivalent: "")
+                openItem.target = self
+                menu.addItem(openItem)
+            }
 
         case .application(let bundleID, let url):
             let openItem = NSMenuItem(title: item.isRunning ? L10n.showApp(item.label) : L10n.openApp(item.label), action: #selector(ctxOpenPrimary), keyEquivalent: "")
@@ -651,10 +658,12 @@ final class DockTileView: NSView {
                 hideItem.target = self
                 menu.addItem(hideItem)
 
-                let quitItem = NSMenuItem(title: L10n.quitTargetApp(item.label), action: #selector(ctxQuitApp(_:)), keyEquivalent: "")
-                quitItem.representedObject = running
-                quitItem.target = self
-                menu.addItem(quitItem)
+                if !isSandboxed {
+                    let quitItem = NSMenuItem(title: L10n.quitTargetApp(item.label), action: #selector(ctxQuitApp(_:)), keyEquivalent: "")
+                    quitItem.representedObject = running
+                    quitItem.target = self
+                    menu.addItem(quitItem)
+                }
             }
 
         case .directoryOrFile(let url, let isDir, _):
@@ -707,10 +716,12 @@ final class DockTileView: NSView {
             openItem.target = self
             menu.addItem(openItem)
 
-            let emptyItem = NSMenuItem(title: L10n.emptyTrash, action: #selector(ctxEmptyTrash), keyEquivalent: "")
-            emptyItem.target = self
-            emptyItem.isEnabled = isFull
-            menu.addItem(emptyItem)
+            if !isSandboxed {
+                let emptyItem = NSMenuItem(title: L10n.emptyTrash, action: #selector(ctxEmptyTrash), keyEquivalent: "")
+                emptyItem.target = self
+                emptyItem.isEnabled = isFull
+                menu.addItem(emptyItem)
+            }
 
         case .separator, .spacer:
             break
@@ -826,11 +837,16 @@ final class DockTileView: NSView {
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         let mask = sender.draggingSourceOperationMask
         switch item.kind {
-        case .application, .trash:
+        case .application:
             guard !mask.isEmpty else { return [] }
             (window as? DockBarPanel)?.handlePointerInWindow(sender.draggingLocation)
             return .generic
+        case .trash:
+            guard !DockSettings.effectiveIsSandboxed, !mask.isEmpty else { return [] }
+            (window as? DockBarPanel)?.handlePointerInWindow(sender.draggingLocation)
+            return .generic
         case .directoryOrFile(_, let isDir, _) where isDir:
+            guard !DockSettings.effectiveIsSandboxed else { return [] }
             if mask.contains(.move) {
                 (window as? DockBarPanel)?.handlePointerInWindow(sender.draggingLocation)
                 return .move
@@ -1599,6 +1615,23 @@ final class DockBarPanel: NSPanel {
     private(set) var isRevealed = false
     private var animationToken: Int = 0
 
+    var currentDockThickness: CGFloat {
+        let bg = backgroundView.frame
+        let measured = currentEdge.isVertical ? bg.width : bg.height
+        return measured > 10 ? measured : max(44.0, lastEffectiveIconSize + 18.0)
+    }
+
+    deinit {
+        removeActiveHoverMonitors()
+        stopEnvelopeTimer()
+    }
+
+    func tearDown() {
+        conceal(animated: false)
+        removeActiveHoverMonitors()
+        stopEnvelopeTimer()
+    }
+
     private let maxWaveSideHeadroom: CGFloat = 58
     private let topHeadroom: CGFloat = 40
 
@@ -2068,7 +2101,7 @@ final class DockBarPanel: NSPanel {
             let rectInWin = slidingContainer.convert(hoveredTile.liveIconFrameInSuperview, to: nil)
             let screenRect = convertToScreen(rectInWin)
             HoverBubbleController.shared.show(text: hoveredTile.item.label, above: screenRect, on: screen, edge: currentEdge)
-        } else if activeHoverGlobalMonitor == nil {
+        } else {
             HoverBubbleController.shared.hide()
         }
     }
