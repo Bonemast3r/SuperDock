@@ -592,7 +592,7 @@ final class DockTileView: NSView {
         case .trash:
             openTrash()
 
-        case .separator:
+        case .separator, .spacer:
             break
         }
     }
@@ -712,7 +712,7 @@ final class DockTileView: NSView {
             emptyItem.isEnabled = isFull
             menu.addItem(emptyItem)
 
-        case .separator:
+        case .separator, .spacer:
             break
         }
 
@@ -962,24 +962,36 @@ enum DockLayoutMath {
         }
     }
 
+    static func spacerWidth(isSmall: Bool, baseIconSize: CGFloat, pad: CGFloat) -> CGFloat {
+        let baseTileW = baseIconSize + pad * 2
+        if isSmall {
+            return max(12.0, round(baseTileW * 0.5))
+        }
+        return baseTileW
+    }
+
     static func barSize(for items: [DockItem], iconSize: CGFloat) -> NSSize {
         let padX: CGFloat = 9
         let pg = tilePadAndGap(for: iconSize)
         var cursorX: CGFloat = padX
-        var lastWasTile = false
+        var lastWasSlotWithGap = false
         for item in items {
-            if item.kind == .separator {
-                if lastWasTile {
+            switch item.kind {
+            case .separator:
+                if lastWasSlotWithGap {
                     cursorX -= pg.gap
                 }
                 cursorX += 11
-                lastWasTile = false
-            } else {
+                lastWasSlotWithGap = false
+            case .spacer(let isSmall):
+                cursorX += spacerWidth(isSmall: isSmall, baseIconSize: iconSize, pad: pg.pad) + pg.gap
+                lastWasSlotWithGap = true
+            case .finder, .application, .directoryOrFile, .trash:
                 cursorX += (iconSize + pg.pad * 2) + pg.gap
-                lastWasTile = true
+                lastWasSlotWithGap = true
             }
         }
-        if lastWasTile {
+        if lastWasSlotWithGap {
             cursorX -= pg.gap
         }
         let barWidth = max(60, cursorX + padX)
@@ -990,7 +1002,7 @@ enum DockLayoutMath {
     /// Computes the largest icon size <= preferred whose rendered bar width fits within maxWidth,
     /// using the exact same `barSize(for:iconSize:)` calculation used during layout.
     static func computeEffectiveIconSize(items: [DockItem], preferred: CGFloat, maxWidth: CGFloat) -> CGFloat {
-        guard items.contains(where: { $0.kind != .separator }) else { return preferred }
+        guard items.contains(where: { $0.kind.isTile }) else { return preferred }
         if barSize(for: items, iconSize: preferred).width <= maxWidth {
             return preferred
         }
@@ -1215,7 +1227,24 @@ enum DockLayoutMath {
     }
 
     struct WaveSlotInput: Equatable {
-        let isSeparator: Bool
+        enum Kind: Equatable {
+            case tile
+            case separator
+            case spacer(isSmall: Bool)
+        }
+
+        let kind: Kind
+
+        init(kind: Kind) {
+            self.kind = kind
+        }
+
+        init(isSeparator: Bool) {
+            self.kind = isSeparator ? .separator : .tile
+        }
+
+        var isSeparator: Bool { kind == .separator }
+        var isTile: Bool { kind == .tile }
     }
 
     struct WaveSlotFrame: Equatable {
@@ -1253,22 +1282,29 @@ enum DockLayoutMath {
         restWidths.reserveCapacity(slots.count)
 
         var rCursor: CGFloat = padX
-        var rLastWasTile = false
+        var rLastWasSlotWithGap = false
         for s in slots {
-            if s.isSeparator {
-                if rLastWasTile { rCursor -= pg.gap }
+            switch s.kind {
+            case .separator:
+                if rLastWasSlotWithGap { rCursor -= pg.gap }
                 restOrigins.append(rCursor)
                 restWidths.append(11)
                 rCursor += 11
-                rLastWasTile = false
-            } else {
+                rLastWasSlotWithGap = false
+            case .spacer(let isSmall):
+                let spacerW = spacerWidth(isSmall: isSmall, baseIconSize: baseIconSize, pad: pg.pad)
+                restOrigins.append(rCursor)
+                restWidths.append(spacerW)
+                rCursor += spacerW + pg.gap
+                rLastWasSlotWithGap = true
+            case .tile:
                 restOrigins.append(rCursor)
                 restWidths.append(baseTileW)
                 rCursor += baseTileW + pg.gap
-                rLastWasTile = true
+                rLastWasSlotWithGap = true
             }
         }
-        if rLastWasTile { rCursor -= pg.gap }
+        if rLastWasSlotWithGap { rCursor -= pg.gap }
         let restBarWidth = max(60, rCursor + padX)
         let restBarOriginX = round((containerWidth - restBarWidth) / 2.0)
 
@@ -1278,7 +1314,7 @@ enum DockLayoutMath {
                 WaveSlotFrame(
                     tileOriginX: restOrigins[idx],
                     slotWidth: restWidths[idx],
-                    iconSize: s.isSeparator ? 0 : baseIconSize,
+                    iconSize: s.isTile ? baseIconSize : 0,
                     liftY: 0,
                     weight: 0
                 )
@@ -1302,11 +1338,12 @@ enum DockLayoutMath {
         expFrames.reserveCapacity(slots.count)
 
         var eCursor: CGFloat = padX
-        var eLastWasTile = false
+        var eLastWasSlotWithGap = false
 
         for (idx, s) in slots.enumerated() {
-            if s.isSeparator {
-                if eLastWasTile { eCursor -= pg.gap }
+            switch s.kind {
+            case .separator:
+                if eLastWasSlotWithGap { eCursor -= pg.gap }
                 let frame = WaveSlotFrame(
                     tileOriginX: eCursor,
                     slotWidth: 11,
@@ -1317,8 +1354,21 @@ enum DockLayoutMath {
                 expOrigins.append(eCursor)
                 expFrames.append(frame)
                 eCursor += 11
-                eLastWasTile = false
-            } else {
+                eLastWasSlotWithGap = false
+            case .spacer(let isSmall):
+                let spacerW = spacerWidth(isSmall: isSmall, baseIconSize: baseIconSize, pad: pg.pad)
+                let frame = WaveSlotFrame(
+                    tileOriginX: eCursor,
+                    slotWidth: spacerW,
+                    iconSize: 0,
+                    liftY: 0,
+                    weight: 0
+                )
+                expOrigins.append(eCursor)
+                expFrames.append(frame)
+                eCursor += spacerW + pg.gap
+                eLastWasSlotWithGap = true
+            case .tile:
                 let restCenter = restOrigins[idx] + restWidths[idx] * 0.5
                 let dist = abs(relCursorX - restCenter) / influenceRadius
                 let rawW: CGFloat = dist < 1.0 ? 0.5 * (1.0 + cos(.pi * dist)) : 0.0
@@ -1336,10 +1386,10 @@ enum DockLayoutMath {
                 expOrigins.append(eCursor)
                 expFrames.append(frame)
                 eCursor += slotW + pg.gap
-                eLastWasTile = true
+                eLastWasSlotWithGap = true
             }
         }
-        if eLastWasTile { eCursor -= pg.gap }
+        if eLastWasSlotWithGap { eCursor -= pg.gap }
         let expandedBarWidth = max(60, eCursor + padX)
 
         // Piecewise-linear focal lock between rest landmarks and expanded landmarks
@@ -1383,10 +1433,10 @@ enum DockLayoutMath {
             }
         }
 
-        // Determine hovered non-separator slot using rendered visual spans (eliminates 2 pt inter-tile flicker)
+        // Determine hovered tile slot using rendered visual spans (eliminates 2 pt inter-tile flicker)
         var hoveredIdx: Int?
         let halfGap = max(1.5, pg.gap * 0.65)
-        for (idx, s) in slots.enumerated() where !s.isSeparator {
+        for (idx, s) in slots.enumerated() where s.isTile {
             let f = expFrames[idx]
             let left = barOriginX + f.tileOriginX - halfGap
             let right = barOriginX + f.tileOriginX + f.slotWidth + halfGap
@@ -1417,6 +1467,8 @@ enum DockLayoutMath {
                 return "item|\(item.id)|\(item.label)|\(url.path)|\(isDir)"
             case .separator:
                 return "sep|\(item.id)"
+            case .spacer(let isSmall):
+                return "spacer|\(item.id)|\(isSmall)"
             case .trash:
                 return "trash|\(item.id)|\(item.label)"
             }
@@ -1537,6 +1589,7 @@ final class DockBarPanel: NSPanel {
     private enum RenderedBarElement {
         case tile(DockTileView)
         case separator(NSView)
+        case spacer
     }
 
     var isContextMenuOpen = false
@@ -1640,6 +1693,8 @@ final class DockBarPanel: NSPanel {
                 sepView.layer?.backgroundColor = palette.separatorColor.cgColor
             case .tile(let tileView):
                 tileView.updateRunningDot()
+            case .spacer:
+                break
             }
         }
     }
@@ -1734,7 +1789,7 @@ final class DockBarPanel: NSPanel {
     }
 
     private func updateTileStatesInPlace(items: [DockItem]) {
-        let nonSeparatorItems = items.filter { $0.kind != .separator }
+        let nonSeparatorItems = items.filter { $0.kind.isTile }
         let tiles = renderedElements.compactMap { elem -> DockTileView? in
             if case .tile(let t) = elem { return t }
             return nil
@@ -1971,6 +2026,8 @@ final class DockBarPanel: NSPanel {
                 switch elem {
                 case .separator(let sepView):
                     sepView.frame = NSRect(x: x + 5.0, y: 10, width: 1, height: sepLength)
+                case .spacer:
+                    break
                 case .tile(let tileView):
                     tileView.applyWaveState(
                         slotOriginX: x,
@@ -1986,6 +2043,8 @@ final class DockBarPanel: NSPanel {
                 case .separator(let sepView):
                     let sepX = (currentEdge == .left) ? 10.0 : (bgFrame.maxX - 10.0 - sepLength)
                     sepView.frame = NSRect(x: sepX, y: slotY + 5.0, width: sepLength, height: 1)
+                case .spacer:
+                    break
                 case .tile(let tileView):
                     tileView.applyWaveState(
                         slotOriginX: slotY,
@@ -2145,10 +2204,11 @@ final class DockBarPanel: NSPanel {
         let pg = DockLayoutMath.tilePadAndGap(for: iconSize)
 
         var cursorX: CGFloat = 9
-        var lastWasTile = false
+        var lastWasSlotWithGap = false
         for item in items {
-            if item.kind == .separator {
-                if lastWasTile {
+            switch item.kind {
+            case .separator:
+                if lastWasSlotWithGap {
                     cursorX -= pg.gap
                 }
                 let sepView = NSView(frame: NSRect(
@@ -2161,17 +2221,22 @@ final class DockBarPanel: NSPanel {
                 sepView.layer?.backgroundColor = DockThemePalette.current.separatorColor.cgColor
                 itemsContainer.addSubview(sepView)
                 renderedElements.append(.separator(sepView))
-                cachedWaveSlotInputs.append(.init(isSeparator: true))
+                cachedWaveSlotInputs.append(.init(kind: .separator))
                 cursorX += 11
-                lastWasTile = false
-            } else {
+                lastWasSlotWithGap = false
+            case .spacer(let isSmall):
+                renderedElements.append(.spacer)
+                cachedWaveSlotInputs.append(.init(kind: .spacer(isSmall: isSmall)))
+                cursorX += DockLayoutMath.spacerWidth(isSmall: isSmall, baseIconSize: iconSize, pad: pg.pad) + pg.gap
+                lastWasSlotWithGap = true
+            case .finder, .application, .directoryOrFile, .trash:
                 let tile = DockTileView(item: item, iconSize: iconSize, tilePadX: pg.pad)
                 tile.frame.origin = NSPoint(x: cursorX, y: 1)
                 itemsContainer.addSubview(tile)
                 renderedElements.append(.tile(tile))
-                cachedWaveSlotInputs.append(.init(isSeparator: false))
+                cachedWaveSlotInputs.append(.init(kind: .tile))
                 cursorX += tile.frame.width + pg.gap
-                lastWasTile = true
+                lastWasSlotWithGap = true
             }
         }
     }

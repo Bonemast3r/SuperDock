@@ -43,7 +43,27 @@ enum DockItemKind: Equatable {
     case application(bundleID: String?, url: URL)
     case directoryOrFile(url: URL, isDirectory: Bool, stackConfig: DockFolderStackConfig? = nil)
     case separator
+    case spacer(isSmall: Bool)
     case trash(isFull: Bool)
+
+    var isTile: Bool {
+        switch self {
+        case .finder, .application, .directoryOrFile, .trash:
+            return true
+        case .separator, .spacer:
+            return false
+        }
+    }
+}
+
+enum DockPersistentAppEntry: Equatable {
+    case application(label: String, bundleID: String?, url: URL)
+    case spacer(isSmall: Bool)
+}
+
+enum DockPersistentOtherEntry: Equatable {
+    case item(label: String, url: URL, isDirectory: Bool, stackConfig: DockFolderStackConfig?)
+    case spacer(isSmall: Bool)
 }
 
 struct DockItem: Equatable {
@@ -137,8 +157,8 @@ final class DockModelReader {
     private var lastPlistModDate: Date?
     private var lastTrashModDate: Date?
     private var cachedTrashNonEmpty: Bool?
-    private var cachedPersistentApps: [(label: String, bundleID: String?, url: URL)] = []
-    private var cachedPersistentOthers: [(label: String, url: URL, isDirectory: Bool, stackConfig: DockFolderStackConfig?)] = []
+    private var cachedPersistentApps: [DockPersistentAppEntry] = []
+    private var cachedPersistentOthers: [DockPersistentOtherEntry] = []
     private var cachedTrashFullFromPlist: Bool = false
     private(set) var hasLoadedRealDockPlist: Bool = false
 
@@ -322,6 +342,77 @@ final class DockModelReader {
         return false
     }
 
+    static func spacerIsSmall(forTileType tileType: String) -> Bool? {
+        guard tileType.contains("spacer") else { return nil }
+        return tileType.contains("small")
+    }
+
+    static func parsePersistentApps(from rawApps: [[String: Any]]) -> [DockPersistentAppEntry] {
+        var appsResult: [DockPersistentAppEntry] = []
+        for entry in rawApps {
+            let tileType = entry["tile-type"] as? String ?? "file-tile"
+            if let isSmall = spacerIsSmall(forTileType: tileType) {
+                appsResult.append(.spacer(isSmall: isSmall))
+                continue
+            }
+            guard let tileData = entry["tile-data"] as? [String: Any] else { continue }
+
+            let bundleID = tileData["bundle-identifier"] as? String
+            let rawLabel = tileData["file-label"] as? String
+            let fileData = tileData["file-data"] as? [String: Any]
+
+            var resolvedURL: URL?
+            if let candidate = Self.parseDockFileURL(from: fileData),
+               FileManager.default.fileExists(atPath: candidate.path) {
+                resolvedURL = candidate
+            } else if let aliasCandidate = Self.resolveBookmarkAliasURL(from: fileData) {
+                resolvedURL = aliasCandidate
+            } else if let bundleID = bundleID,
+                      let candidate = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+                resolvedURL = candidate
+            }
+
+            guard let finalURL = resolvedURL else { continue }
+            let label = rawLabel ?? finalURL.deletingPathExtension().lastPathComponent
+            appsResult.append(.application(label: label, bundleID: bundleID, url: finalURL))
+        }
+        return appsResult
+    }
+
+    static func parsePersistentOthers(from rawOthers: [[String: Any]]) -> [DockPersistentOtherEntry] {
+        var othersResult: [DockPersistentOtherEntry] = []
+        for entry in rawOthers {
+            let tileType = entry["tile-type"] as? String ?? "file-tile"
+            if let isSmall = spacerIsSmall(forTileType: tileType) {
+                othersResult.append(.spacer(isSmall: isSmall))
+                continue
+            }
+            guard let tileData = entry["tile-data"] as? [String: Any] else { continue }
+            let fileData = tileData["file-data"] as? [String: Any]
+
+            let resolvedOtherURL: URL?
+            if let candidate = Self.parseDockFileURL(from: fileData),
+               FileManager.default.fileExists(atPath: candidate.path) {
+                resolvedOtherURL = candidate
+            } else {
+                resolvedOtherURL = Self.resolveBookmarkAliasURL(from: fileData)
+            }
+
+            guard let fileURL = resolvedOtherURL else { continue }
+            var isDir: ObjCBool = false
+            FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir)
+            // Treat macOS bundles (.app, .rtfd, .pages, etc.) as files rather than expandable folders
+            let isPackage = (try? fileURL.resourceValues(forKeys: [.isPackageKey]).isPackage) ?? false
+            let isExpandableDirectory = isDir.boolValue && !isPackage
+            let stackCfg = isExpandableDirectory
+                ? DockFolderStackConfig.parse(from: tileData, folderURL: fileURL)
+                : nil
+            let label = (tileData["file-label"] as? String) ?? fileURL.lastPathComponent
+            othersResult.append(.item(label: label, url: fileURL, isDirectory: isExpandableDirectory, stackConfig: stackCfg))
+        }
+        return othersResult
+    }
+
     func reloadPlistCache(clearIcons: Bool = false) {
         if clearIcons {
             iconCache.removeAll()
@@ -330,7 +421,9 @@ final class DockModelReader {
               let plist = try? PropertyListSerialization.propertyList(from: loaded.data, options: [], format: nil) as? [String: Any] else {
             hasLoadedRealDockPlist = false
             if cachedPersistentApps.isEmpty {
-                cachedPersistentApps = Self.defaultFallbackPersistentApps()
+                cachedPersistentApps = Self.defaultFallbackPersistentApps().map {
+                    .application(label: $0.label, bundleID: $0.bundleID, url: $0.url)
+                }
             }
             return
         }
@@ -341,64 +434,10 @@ final class DockModelReader {
 
         cachedTrashFullFromPlist = (plist["trash-full"] as? Bool) ?? false
 
-        var appsResult: [(label: String, bundleID: String?, url: URL)] = []
-        if let rawApps = plist["persistent-apps"] as? [[String: Any]] {
-            for entry in rawApps {
-                let tileType = entry["tile-type"] as? String ?? "file-tile"
-                if tileType.contains("spacer") { continue }
-                guard let tileData = entry["tile-data"] as? [String: Any] else { continue }
-
-                let bundleID = tileData["bundle-identifier"] as? String
-                let rawLabel = tileData["file-label"] as? String
-                let fileData = tileData["file-data"] as? [String: Any]
-
-                var resolvedURL: URL?
-                if let candidate = Self.parseDockFileURL(from: fileData),
-                   FileManager.default.fileExists(atPath: candidate.path) {
-                    resolvedURL = candidate
-                } else if let aliasCandidate = Self.resolveBookmarkAliasURL(from: fileData) {
-                    resolvedURL = aliasCandidate
-                } else if let bundleID = bundleID,
-                          let candidate = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-                    resolvedURL = candidate
-                }
-
-                guard let finalURL = resolvedURL else { continue }
-                let label = rawLabel ?? finalURL.deletingPathExtension().lastPathComponent
-                appsResult.append((label: label, bundleID: bundleID, url: finalURL))
-            }
-        }
+        let appsResult = (plist["persistent-apps"] as? [[String: Any]]).map(Self.parsePersistentApps) ?? []
         cachedPersistentApps = appsResult
 
-        var othersResult: [(label: String, url: URL, isDirectory: Bool, stackConfig: DockFolderStackConfig?)] = []
-        if let rawOthers = plist["persistent-others"] as? [[String: Any]] {
-            for entry in rawOthers {
-                let tileType = entry["tile-type"] as? String ?? "file-tile"
-                if tileType.contains("spacer") { continue }
-                guard let tileData = entry["tile-data"] as? [String: Any] else { continue }
-                let fileData = tileData["file-data"] as? [String: Any]
-
-                let resolvedOtherURL: URL?
-                if let candidate = Self.parseDockFileURL(from: fileData),
-                   FileManager.default.fileExists(atPath: candidate.path) {
-                    resolvedOtherURL = candidate
-                } else {
-                    resolvedOtherURL = Self.resolveBookmarkAliasURL(from: fileData)
-                }
-
-                guard let fileURL = resolvedOtherURL else { continue }
-                var isDir: ObjCBool = false
-                FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir)
-                // Treat macOS bundles (.app, .rtfd, .pages, etc.) as files rather than expandable folders
-                let isPackage = (try? fileURL.resourceValues(forKeys: [.isPackageKey]).isPackage) ?? false
-                let isExpandableDirectory = isDir.boolValue && !isPackage
-                let stackCfg = isExpandableDirectory
-                    ? DockFolderStackConfig.parse(from: tileData, folderURL: fileURL)
-                    : nil
-                let label = (tileData["file-label"] as? String) ?? fileURL.lastPathComponent
-                othersResult.append((label: label, url: fileURL, isDirectory: isExpandableDirectory, stackConfig: stackCfg))
-            }
-        }
+        let othersResult = (plist["persistent-others"] as? [[String: Any]]).map(Self.parsePersistentOthers) ?? []
         cachedPersistentOthers = othersResult
 
         if !clearIcons {
@@ -407,8 +446,8 @@ final class DockModelReader {
                 "__trash_full__",
                 "__trash_empty__"
             ]
-            for a in appsResult { keepKeys.insert(a.url.path) }
-            for o in othersResult { keepKeys.insert(o.url.path) }
+            for case .application(_, _, let url) in appsResult { keepKeys.insert(url.path) }
+            for case .item(_, let url, _, _) in othersResult { keepKeys.insert(url.path) }
             iconCache = iconCache.filter { keepKeys.contains($0.key) }
         }
     }
@@ -459,28 +498,41 @@ final class DockModelReader {
 
         // 2. Apps ancladas en com.apple.dock (persistent-apps)
         for (idx, entry) in cachedPersistentApps.enumerated() {
-            if entry.bundleID == finderBundleID { continue }
+            switch entry {
+            case .spacer(let isSmall):
+                items.append(DockItem(
+                    id: "spacer-app-\(idx)-\(isSmall ? "small" : "regular")",
+                    label: "",
+                    kind: .spacer(isSmall: isSmall),
+                    icon: NSImage(),
+                    isRunning: false,
+                    isFrontmost: false
+                ))
 
-            let matchedIdx = AppInstanceMatcher.preferredIndex(
-                targetBundleID: entry.bundleID,
-                targetURL: entry.url,
-                indexedCandidates: indexedRunning
-            )
-            let matchedApp = matchedIdx.map { runningApps[$0] }
-            if let matched = matchedApp {
-                claimedPIDs.insert(matched.processIdentifier)
+            case .application(let label, let bundleID, let url):
+                if bundleID == finderBundleID { continue }
+
+                let matchedIdx = AppInstanceMatcher.preferredIndex(
+                    targetBundleID: bundleID,
+                    targetURL: url,
+                    indexedCandidates: indexedRunning
+                )
+                let matchedApp = matchedIdx.map { runningApps[$0] }
+                if let matched = matchedApp {
+                    claimedPIDs.insert(matched.processIdentifier)
+                }
+                let running = (matchedApp != nil)
+                let front = (matchedApp != nil && matchedApp?.processIdentifier == frontmostPID)
+
+                items.append(DockItem(
+                    id: "pinned-\(bundleID ?? url.path)-\(idx)",
+                    label: label,
+                    kind: .application(bundleID: bundleID, url: url),
+                    icon: iconForFile(url.path),
+                    isRunning: running,
+                    isFrontmost: front
+                ))
             }
-            let running = (matchedApp != nil)
-            let front = (matchedApp != nil && matchedApp?.processIdentifier == frontmostPID)
-
-            items.append(DockItem(
-                id: "pinned-\(entry.bundleID ?? entry.url.path)-\(idx)",
-                label: entry.label,
-                kind: .application(bundleID: entry.bundleID, url: entry.url),
-                icon: iconForFile(entry.url.path),
-                isRunning: running,
-                isFrontmost: front
-            ))
         }
 
         // 3. Apps regulares abiertas que no están ancladas (incluye copias adicionales en otra ruta)
@@ -534,14 +586,27 @@ final class DockModelReader {
         ))
 
         for (idx, other) in cachedPersistentOthers.enumerated() {
-            items.append(DockItem(
-                id: "other-\(other.url.path)-\(idx)",
-                label: other.label,
-                kind: .directoryOrFile(url: other.url, isDirectory: other.isDirectory, stackConfig: other.stackConfig),
-                icon: iconForFile(other.url.path),
-                isRunning: false,
-                isFrontmost: false
-            ))
+            switch other {
+            case .spacer(let isSmall):
+                items.append(DockItem(
+                    id: "spacer-other-\(idx)-\(isSmall ? "small" : "regular")",
+                    label: "",
+                    kind: .spacer(isSmall: isSmall),
+                    icon: NSImage(),
+                    isRunning: false,
+                    isFrontmost: false
+                ))
+
+            case .item(let label, let url, let isDirectory, let stackConfig):
+                items.append(DockItem(
+                    id: "other-\(url.path)-\(idx)",
+                    label: label,
+                    kind: .directoryOrFile(url: url, isDirectory: isDirectory, stackConfig: stackConfig),
+                    icon: iconForFile(url.path),
+                    isRunning: false,
+                    isFrontmost: false
+                ))
+            }
         }
 
         let isTrashFull = isUserTrashNonEmpty() ?? cachedTrashFullFromPlist
