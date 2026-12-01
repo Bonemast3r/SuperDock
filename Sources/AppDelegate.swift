@@ -6,18 +6,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let statusMenu = NSMenu()
 
+    private static let showPreferencesNotification = NSNotification.Name("io.github.fgomsan.MultiScreenDock.showPreferences")
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let bid = Bundle.main.bundleIdentifier ?? DockSettings.bundleIdentifier
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let alreadyRunning = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
             .contains { $0.processIdentifier != ownPID && !$0.isTerminated }
         if alreadyRunning {
+            DistributedNotificationCenter.default().postNotificationName(
+                Self.showPreferencesNotification,
+                object: nil,
+                userInfo: nil,
+                deliverImmediately: true
+            )
             NSApp.terminate(nil)
             return
         }
 
         Self.shared = self
         NSApp.setActivationPolicy(.accessory)
+
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(openPreferencesWindow),
+            name: Self.showPreferencesNotification,
+            object: nil
+        )
 
         if Bundle.main.bundleURL.pathExtension == "app" {
             DockSettings.shared.migrateLegacyLaunchAgentIfNeeded()
@@ -31,6 +46,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             UpdateChecker.shared.startAutomaticChecksIfEnabled()
         }
         MultiScreenController.shared.start()
+
+        // On a single-screen MacBook (where the camera notch often hides extra menu bar items),
+        // open the Preferences window on launch so the user always sees immediate visual feedback.
+        if NSScreen.screens.count <= 1 {
+            PreferencesWindowController.shared.showWindow()
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        PreferencesWindowController.shared.showWindow()
+        return true
     }
 
     func buildFreshSettingsMenu(includeShortcuts: Bool = true) -> NSMenu {
@@ -105,6 +131,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             updateBannerItem.target = self
             menu.addItem(updateBannerItem)
         }
+
+        menu.addItem(.separator())
+
+        let prefsItem = NSMenuItem(
+            title: L10n.openPreferencesWindow,
+            action: #selector(openPreferencesWindow),
+            keyEquivalent: includeShortcuts ? "," : ""
+        )
+        prefsItem.target = self
+        if let gear = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil) {
+            gear.isTemplate = true
+            prefsItem.image = gear
+        }
+        menu.addItem(prefsItem)
+
+        let secMenuBarItem = NSMenuItem(
+            title: L10n.showSecondaryMenuBar,
+            action: #selector(toggleSecondaryMenuBar),
+            keyEquivalent: ""
+        )
+        secMenuBarItem.target = self
+        secMenuBarItem.state = settings.showSecondaryMenuBar ? .on : .off
+        menu.addItem(secMenuBarItem)
 
         menu.addItem(.separator())
 
@@ -436,6 +485,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // MARK: - Menu Actions
+
+    @objc private func openPreferencesWindow() {
+        PreferencesWindowController.shared.showWindow()
+    }
+
+    @objc private func toggleSecondaryMenuBar() {
+        DockSettings.shared.showSecondaryMenuBar.toggle()
+    }
 
     @objc private func selectModeAutoHide() {
         DockSettings.shared.visibilityMode = .autoHide

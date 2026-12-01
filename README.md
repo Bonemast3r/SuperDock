@@ -13,12 +13,13 @@
 
 **El Dock de macOS solo aparece en una pantalla.** MultiScreenDock mantiene una copia en vivo en cada monitor, también en pantallas apiladas arriba, donde el Dock del sistema no puede salir. [Guía breve en español](#español).
 
-## What's New in v1.5.0
+## What's New in v1.6.0
 
-- **Bottom, Left & Right Dock Positions (`Position on Screen`):** Automatically follows your native macOS Dock orientation (`orientation` in `com.apple.dock.plist`) or lets you pin MultiScreenDock to **Bottom**, **Left**, or **Right** — with full vertical 120 Hz raised-cosine magnification, inward icon lift/bounce, horizontal divider lines, side-anchored Hover Bubbles & Folder Stacks (**Fan**, **Grid**, and **List**), and edge-aware native Dock overlap detection on all 3 edges.
-- **Light Glass & Dark Glass Appearance (`Appearance`):** Automatically follows macOS Light and Dark Mode live (`AppleInterfaceThemeChangedNotification`) or locks to **Light Glass** (translucent `.aqua` frosted glass with dark charcoal running dots) or **Dark Glass** (`.darkAqua` HUD glass).
-- **Per-Display Fullscreen Auto-Suppression:** Detects fullscreen apps and videos per monitor via `CGWindowListCopyWindowInfo` and automatically hides the Dock on that display (`Allow on full-screen apps` now defaults to `Off`) while keeping your Docks active on all other monitors.
-- **2,233 Automated CI Assertions:** Expanded test suite covering horizontal & vertical wave geometry, edge triggers, twin-monitor EDID disambiguation, and Mac App Store / App Sandbox compliance.
+- **Top Menu Bar on Extra Displays (`Show top menu bar on extra displays`):** Optional sleek top menu bar replicated on secondary monitors showing the active app's icon, live top-level menus (via Accessibility when granted, with graceful fallback), live clock, and quick MultiScreenDock settings access — automatically yielding when a display already shows macOS's native menu bar or hosts a top Dock.
+- **Persistent Floating Preferences Window (`Preferences… ⌘,`):** Clean, card-based settings window to tweak visibility, responsiveness, Dock edge position, continuous icon size slider (`20–64 pt`), appearance, folder stack style, active displays, and language without dismissing the menu on every click. Automatically opens when relaunched on a single-screen MacBook (preventing the camera notch from hiding the menu-bar icon).
+- **Native macOS Dock Spacers (`spacer-tile` & `small-spacer-tile`, PR #7 by `@neolytic`):** Preserves both regular and small blank Dock spacers across `persistent-apps` and `persistent-others` in Bottom, Left, and Right orientations while keeping 120 Hz wave magnification focal-point lock intact.
+- **Monocle Dimming Overlay Compatibility (PR #6 by `@neolytic`):** Ignores full-screen layer-0 dimming overlays from [Monocle](https://monocle.heyiam.dk/) so secondary Docks stay visible when inactive displays are dimmed.
+- **2,332 Automated CI Assertions:** Expanded test suite covering secondary menu bar geometry, Preferences window integration, Dock spacers, Monocle window filtering, vertical/horizontal wave math, and Mac App Store compliance.
 
 ![MultiScreenDock mostrando el Dock en todos los monitores](docs/demo.gif)
 
@@ -31,7 +32,7 @@
 ## Features
 
 - **Three visibility modes.** Auto-hide (revealed by dwelling at the bottom edge), **Smart auto-hide** (stays visible when the bottom of a display is clear, and automatically hides per-monitor only when a window overlaps the Dock area — using public `CGWindowListCopyWindowInfo` geometry with zero Accessibility or Screen Recording permissions), or always visible. On a display with another monitor directly underneath, the dwell is longer (90 / 150 / 250 ms instead of 40 / 80 / 160 ms) so a fast vertical crossing does not pop the bar. An optional pill marks the bottom center while the bar is hidden.
-- **The same items as your Dock.** Finder, pinned apps, running apps that are not pinned (with a dot, brighter for the frontmost app), pinned files and folders, and the Trash. Spacers in `com.apple.dock.plist` are skipped. Icons refresh from that plist, from `NSWorkspace` launch/quit/activate notifications, and from **Sync Dock Icons Now**.
+- **The same items as your Dock.** Finder, pinned apps, running apps that are not pinned (with a dot, brighter for the frontmost app), pinned files and folders, regular and small Dock spacers (`spacer-tile` / `small-spacer-tile`), and the Trash. Icons refresh from that plist, from `NSWorkspace` launch/quit/activate notifications, and from **Sync Dock Icons Now**.
 - **Stays out of the system Dock's way.** The primary display is skipped by default. On any display where the system Dock is currently taking bottom space, the extra bar hides while **Avoid overlapping where native Dock is visible** is on.
 - **Settings where your hand already is.** Right-click the bar, Control-click it, or open **MultiScreenDock Settings** at the bottom of an icon's menu. The same menu is on the menu-bar icon (`dock.rectangle`, or the title "Dock+" if that symbol is missing). Per-display toggles, icon size (28 / 36 / 44 / 52 pt, scaled down to fit a narrow screen, floor 20 pt or 14 pt in extreme overflow), hover magnification, and launch at login live there.
 - **Clicks that match the Dock closely enough to use.** Click launches or activates. Clicking a pinned folder (`Downloads`, `Documents`, etc.) opens a native **Folder Stack** (**Fan**, **Grid**, or **List** matching your macOS Dock setting, with QuickLook thumbnails, subfolder drill-down, and drag-out); Option-click opens the folder in Finder. Command-click reveals an app, file, or folder in Finder. Option-click hides an app when that app is already frontmost. Right-click can open, show in Finder, hide, quit, switch folder stack style, open a Finder window, or empty the Trash (with confirmation). Drop files on an app to open them with it, on a folder to move them into it (or copy on Option-drag / across volumes), or on the Trash to trash them.
@@ -57,7 +58,7 @@ brew install --cask multiscreendock
 
 ### Download a release
 
-1. Download [`MultiScreenDock-v1.5.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.5.0/MultiScreenDock-v1.5.0-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
+1. Download [`MultiScreenDock-v1.6.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.6.0/MultiScreenDock-v1.6.0-macOS.zip) from the [latest release](https://github.com/fgomsan/MultiScreenDock/releases/latest).
 2. Unzip it, move `MultiScreenDock.app` to `/Applications`, and open it.
 3. Official releases (`v1.3.2+`) are signed with an Apple **Developer ID Application** certificate (`G387RJ72S5`) and **notarized by Apple**, so macOS Gatekeeper opens them directly without warnings.
 
@@ -114,7 +115,7 @@ The reveal strip sits on the bottom center of each enabled display. Its width is
 
 ## Permissions
 
-The Dock bar itself does not request Accessibility or Screen Recording. The code never calls `AXIsProcessTrusted`, never monitors keystrokes, and never captures the screen. Auto-hide uses `NSEvent.addGlobalMonitorForEvents` for mouse movement and drags. Apple's documentation requires Accessibility for key monitors; this app does not install one.
+The Dock bar itself does not request Accessibility or Screen Recording. Auto-hide uses `NSEvent.addGlobalMonitorForEvents` for mouse movement and drags, and the app never monitors keystrokes or captures the screen. Only the optional **Show top menu bar on extra displays** feature can use macOS **Accessibility** (if you choose to enable live menus) to read the active app's top-level menu bar items (`AXUIElement`); without Accessibility it still works in fallback mode showing the active app, live clock, and MultiScreenDock settings.
 
 macOS asks for **Automation** permission only when a feature sends Apple events:
 
@@ -151,7 +152,7 @@ brew uninstall --cask --zap multiscreendock
 
 ## Limitations
 
-- This is a separate panel, not Apple's Dock process. There is no multi-bounce launch animation, no notification badge count, no inline Safari/App Store download progress bar, no web URL tiles (`url-tile`), and no Dock spacers.
+- This is a separate panel, not Apple's Dock process. There is no multi-bounce launch animation, no notification badge count, no inline Safari/App Store download progress bar, and no web URL tiles (`url-tile`). Regular and small Dock spacers (`spacer-tile` and `small-spacer-tile`) are supported starting in `v1.6.0`.
 - Dropping files on a folder **moves** them on the same volume (`FileManager.moveItem`) and **copies** them when Option-dragging or dropping across volumes (`FileManager.copyItem`). If a destination name collision or permission error occurs, the source file stays intact and an alert reports which items failed.
 - **Upper** / **Lower** in the displays menu and the stacked-display/side-by-side crossing dwell derive from actual display adjacency (`hasAdjacentMonitor`).
 - By default, **Allow on full-screen apps** is off and MultiScreenDock automatically suppresses the Dock on any monitor currently showing a fullscreen window. If enabled, it adds `fullScreenAuxiliary` at Dock window level (some exclusive full-screen games may still cover the bar).
@@ -171,7 +172,7 @@ That display is the primary display, and it is skipped by default. Turn **Skip p
 Yes. Starting with `v1.3.2`, official releases are built in GitHub Actions, signed with Developer ID (`G387RJ72S5`), notarized with Apple's notary service, and stapled. Local `./build.sh` builds remain ad-hoc signed for development.
 
 **Does it need Accessibility?**
-Not for this code. No Accessibility trust prompt is part of launch. Automation prompts appear only for the Finder and System Events actions in [Permissions](#permissions).
+Not for the Docks. No Accessibility trust prompt is part of launch. Only the optional **Top Menu Bar on Extra Displays** feature offers live app menus if you grant Accessibility (and falls back gracefully without it). Automation prompts appear only for the Finder and System Events actions in [Permissions](#permissions).
 
 **What happens if I change icon size or pinned apps in System Settings?**
 Pinned apps and folders are re-read when `com.apple.dock.plist` changes. The in-app icon size is independent after you pick a size; the first launch copies the system tile size when it falls between 20 and 80 pt.
@@ -188,10 +189,10 @@ MultiScreenDock es una app de barra de menús, en Swift/AppKit, sin dependencias
 
 En pantallas apiladas o contiguas, cuando el borde activo comparte frontera con otro monitor, la barra espera un poco más en ese borde (90, 150 o 250 ms según la sensibilidad) para no abrirse cuando el cursor solo está de paso hacia la otra pantalla.
 
-**Novedades en v1.5.0:**
-- **Posición Abajo, Izquierda o Derecha (`Posición en pantalla`):** Sigue automáticamente la orientación de tu Dock de macOS o fíjalo abajo, a la izquierda o a la derecha, con ola cosenoidal vertical a 120 Hz y etiquetas/carpetas desplegadas hacia el interior de la pantalla.
-- **Cristal Claro y Cristal Oscuro (`Apariencia`):** Se adapta en vivo al Modo Claro y Oscuro de macOS o permite elegir manualmente Cristal claro o Cristal oscuro.
-- **Ocultación automática en pantalla completa por monitor:** Se oculta automáticamente en el monitor donde tengas un vídeo o app a pantalla completa mientras sigue activo en el resto de pantallas.
+**Novedades en v1.6.0:**
+- **Barra de menús superior en monitores extra:** Opción para mostrar una barra superior translúcida en monitores secundarios con el icono de la app activa, sus menús en vivo, reloj y acceso rápido a ajustes.
+- **Ventana flotante persistente de Preferencias (`Preferencias… ⌘,`):** Configura todos los ajustes (incluido el deslizador continuo de tamaño `20–64 pt` y monitores activos) en una sola ventana limpia sin que se cierre el menú en cada clic.
+- **Separadores nativos del Dock (`spacer-tile` y `small-spacer-tile`, PR #7 por `@neolytic`) y compatibilidad con *Monocle* (PR #6 por `@neolytic`):** Replica los huecos vacíos del Dock de macOS en las 3 orientaciones y evita que los overlays de atenuación de Monocle oculten los Docks secundarios.
 
 **Instalación.** Con Homebrew:
 
@@ -200,7 +201,7 @@ brew tap fgomsan/tap
 brew install --cask multiscreendock
 ```
 
-O descarga [`MultiScreenDock-v1.5.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.5.0/MultiScreenDock-v1.5.0-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
+O descarga [`MultiScreenDock-v1.6.0-macOS.zip`](https://github.com/fgomsan/MultiScreenDock/releases/download/v1.6.0/MultiScreenDock-v1.6.0-macOS.zip), descomprímela, mueve `MultiScreenDock.app` a `/Applications` y ábrela directamente (firmada con Apple Developer ID y notarizada por Apple, sin avisos de Gatekeeper). Para compilar desde código fuente y ejecutar los tests: `./Tests/run_tests.sh && ./build.sh` en macOS 13 o posterior.
 
 **Permisos.** No pide Accesibilidad ni Grabación de Pantalla. macOS pedirá permiso de Automatización al controlar el Finder (clic en el icono de Finder, ventana nueva, vaciar la Papelera) o System Events (ocultar automáticamente el Dock del sistema). Si rechazas System Events, ofrece abrir Ajustes del Sistema o confirmar explícitamente el reinicio del Dock.
 

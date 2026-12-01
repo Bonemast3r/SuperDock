@@ -266,9 +266,9 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.5.0</string>
+    <string>1.6.0</string>
     <key>CFBundleVersion</key>
-    <string>16</string>
+    <string>17</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key>
@@ -293,12 +293,13 @@ SOURCES=(
     "${PROJECT_DIR}/Sources/Models.swift"
     "${PROJECT_DIR}/Sources/FolderStackPanel.swift"
     "${PROJECT_DIR}/Sources/DockPanelView.swift"
+    "${PROJECT_DIR}/Sources/SecondaryMenuBarAndPreferences.swift"
     "${PROJECT_DIR}/Sources/MultiScreenController.swift"
     "${PROJECT_DIR}/Sources/AppDelegate.swift"
     "${PROJECT_DIR}/Sources/main.swift"
 )
 
-FRAMEWORKS=(-framework Cocoa -framework QuartzCore -framework ColorSync -framework ServiceManagement -framework QuickLookThumbnailing)
+FRAMEWORKS=(-framework Cocoa -framework QuartzCore -framework ColorSync -framework ServiceManagement -framework QuickLookThumbnailing -framework ApplicationServices)
 SWIFT_FLAGS=()
 if [[ "${MAS_BUILD}" == "true" ]]; then
     echo "   (Mac App Store build mode: -DAPP_STORE + App Sandbox entitlements)"

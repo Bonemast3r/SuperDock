@@ -3,4 +3,6 @@ MultiScreenDock*.app/
 .build_tmp/
 .build_icon.iconset/
 *.zip
+*.pkg
+*.provisionprofile
 docs/demo-source.mp4

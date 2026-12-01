@@ -150,6 +150,7 @@ final class DockSettings {
         static let folderStackStyle = "folderStackStyle"
         static let appearanceMode = "appearanceMode"
         static let dockPosition = "dockPosition"
+        static let showSecondaryMenuBar = "showSecondaryMenuBar"
         static let dockPlistBookmarkData = "dockPlistBookmarkData"
         static let didMigrateFullScreenDefaultV143 = "didMigrateFullScreenDefaultV143"
     }
@@ -176,7 +177,8 @@ final class DockSettings {
             Keys.lastUpdateCheckTimestamp: 0.0,
             Keys.folderStackStyle: FolderStackStylePreference.dockDefault.rawValue,
             Keys.appearanceMode: DockAppearanceMode.system.rawValue,
-            Keys.dockPosition: DockPositionPreference.system.rawValue
+            Keys.dockPosition: DockPositionPreference.system.rawValue,
+            Keys.showSecondaryMenuBar: false
         ])
         if !defaults.bool(forKey: Keys.didMigrateFullScreenDefaultV143) {
             defaults.set(true, forKey: Keys.didMigrateFullScreenDefaultV143)
@@ -376,6 +378,14 @@ final class DockSettings {
         }
         set {
             defaults.set(newValue.rawValue, forKey: Keys.dockPosition)
+            onChange?()
+        }
+    }
+
+    var showSecondaryMenuBar: Bool {
+        get { defaults.bool(forKey: Keys.showSecondaryMenuBar) }
+        set {
+            defaults.set(newValue, forKey: Keys.showSecondaryMenuBar)
             onChange?()
         }
     }

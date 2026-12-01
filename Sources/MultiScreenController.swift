@@ -71,6 +71,7 @@ final class MultiScreenController {
 
     private var panelsByScreenKey: [String: DockBarPanel] = [:]
     private var hintsByScreenKey: [String: EdgeHintPanel] = [:]
+    private var menuBarsByScreenKey: [String: SecondaryMenuBarPanel] = [:]
     private var cachedAutoHideScreens: [ScreenAutoHideContext] = []
     private var smartOverlappedScreenKeys: Set<String> = []
     private var fullscreenSuppressedScreenKeys: Set<String> = []
@@ -360,6 +361,7 @@ final class MultiScreenController {
                 cancelPendingTransitions(for: key)
                 panelsByScreenKey[key]?.conceal(animated: false)
                 hintsByScreenKey[key]?.orderOut(nil)
+                menuBarsByScreenKey[key]?.orderOut(nil)
                 continue
             }
 
@@ -371,6 +373,22 @@ final class MultiScreenController {
                 panelsByScreenKey[key] = panel
             }
             panel.updateContentAndGeometry(items: items, on: screen, forceLayout: forceLayout)
+
+            if settings.showSecondaryMenuBar {
+                let menuBar: SecondaryMenuBarPanel
+                if let existingBar = menuBarsByScreenKey[key] {
+                    menuBar = existingBar
+                } else {
+                    menuBar = SecondaryMenuBarPanel(screen: screen)
+                    menuBarsByScreenKey[key] = menuBar
+                }
+                menuBar.updateContentAndGeometry(on: screen)
+                if !menuBar.isVisible {
+                    menuBar.orderFrontRegardless()
+                }
+            } else {
+                menuBarsByScreenKey[key]?.orderOut(nil)
+            }
         }
 
         if mode == .smartAutoHide && !eligiblePlans.isEmpty {
@@ -425,7 +443,13 @@ final class MultiScreenController {
             hint.close()
             hintsByScreenKey.removeValue(forKey: key)
         }
+        for (key, menuBar) in menuBarsByScreenKey where !activeKeys.contains(key) {
+            menuBar.orderOut(nil)
+            menuBar.close()
+            menuBarsByScreenKey.removeValue(forKey: key)
+        }
 
+        PreferencesWindowController.shared.refreshIfVisible()
         lastNativeInsetsSignature = computeNativeInsetsSignature()
     }
 

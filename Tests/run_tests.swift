@@ -1040,6 +1040,15 @@ func testMacAppStoreMenuComplianceAndSandboxFallbackApps() {
         expect(!L10n.authorizeNativeDockSync.isEmpty, "authorizeNativeDockSync empty for \(lang)")
         expect(!L10n.authorizeDockSyncPanelMessage.isEmpty, "authorizeDockSyncPanelMessage empty for \(lang)")
         expect(!L10n.authorizeDockSyncPanelPrompt.isEmpty, "authorizeDockSyncPanelPrompt empty for \(lang)")
+        expect(!L10n.openPreferencesWindow.isEmpty, "openPreferencesWindow empty for \(lang)")
+        expect(!L10n.preferencesWindowTitle.isEmpty, "preferencesWindowTitle empty for \(lang)")
+        expect(!L10n.showSecondaryMenuBar.isEmpty, "showSecondaryMenuBar empty for \(lang)")
+        expect(!L10n.prefSectionVisibility.isEmpty, "prefSectionVisibility empty for \(lang)")
+        expect(!L10n.prefSectionLayoutAndTheme.isEmpty, "prefSectionLayoutAndTheme empty for \(lang)")
+        expect(!L10n.prefSectionDisplays.isEmpty, "prefSectionDisplays empty for \(lang)")
+        expect(!L10n.prefSectionNativeIntegration.isEmpty, "prefSectionNativeIntegration empty for \(lang)")
+        expect(!L10n.menuBarSwitchApp.isEmpty, "menuBarSwitchApp empty for \(lang)")
+        expect(!L10n.menuBarEnableLiveMenus.isEmpty, "menuBarEnableLiveMenus empty for \(lang)")
     }
     L10n.overrideLanguageForTesting = nil
 }
@@ -1149,6 +1158,49 @@ func testDockSpacerTilesParsingAndLayout() {
     expect(sigSmall != DockLayoutMath.structuralSignature(for: itemsWithRegularSpacer), "structuralSignature must distinguish small vs regular spacer")
 }
 
+// 21. Secondary Menu Bar Geometry & Persistent Preferences Window Integration (v1.6.0)
+func testSecondaryMenuBarGeometryAndPreferencesWindowIntegration() {
+    let suiteName = "io.github.fgomsan.MultiScreenDock.tests.secmenubar.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let settings = DockSettings(defaults: defaults)
+    expect(settings.showSecondaryMenuBar == false, "showSecondaryMenuBar should default to false")
+    var changeCount = 0
+    settings.onChange = { changeCount += 1 }
+    settings.showSecondaryMenuBar = true
+    expect(settings.showSecondaryMenuBar == true, "showSecondaryMenuBar should persist true")
+    expect(changeCount == 1, "Toggling showSecondaryMenuBar should fire onChange")
+
+    let screenFrame = NSRect(x: 2560, y: 0, width: 2560, height: 1440)
+    let barFrame = SecondaryMenuBarLayoutMath.menuBarFrame(screenFrame: screenFrame, height: 28)
+    expect(barFrame.minX == 2560, "Menu bar minX must match screenFrame.minX")
+    expect(barFrame.width == 2560, "Menu bar width must match screenFrame.width")
+    expect(barFrame.height == 28, "Menu bar height must be 28")
+    expect(barFrame.maxY == 1440, "Menu bar maxY must sit flush with top of screenFrame")
+
+    let clampedSmall = SecondaryMenuBarLayoutMath.menuBarFrame(screenFrame: screenFrame, height: 10)
+    expect(clampedSmall.height == 22, "Menu bar height must clamp to minimum 22 pt")
+    let clampedLarge = SecondaryMenuBarLayoutMath.menuBarFrame(screenFrame: screenFrame, height: 80)
+    expect(clampedLarge.height == 44, "Menu bar height must clamp to maximum 44 pt")
+
+    let visibleWithNativeMenuBar = NSRect(x: 2560, y: 0, width: 2560, height: 1415)
+    expect(
+        SecondaryMenuBarLayoutMath.isNativeTopMenuBarVisible(screenFrame: screenFrame, visibleFrame: visibleWithNativeMenuBar),
+        "25 pt top inset should be detected as native top menu bar visible"
+    )
+    expect(
+        !SecondaryMenuBarLayoutMath.isNativeTopMenuBarVisible(screenFrame: screenFrame, visibleFrame: screenFrame),
+        "0 pt top inset should be detected as no native top menu bar"
+    )
+
+    let appDelegate = AppDelegate()
+    let menu = appDelegate.buildFreshSettingsMenu(includeShortcuts: true)
+    let titles = Set(menu.items.map { $0.title })
+    expect(titles.contains(L10n.openPreferencesWindow), "Menu must include Preferences… item")
+    expect(titles.contains(L10n.showSecondaryMenuBar), "Menu must include Show Top Menu Bar on Extra Displays item")
+}
+
 @main
 struct TestRunner {
     static func main() {
@@ -1172,6 +1224,7 @@ struct TestRunner {
         testDockPositionLeftRightBottomGeometryAndNativeDockOverlap()
         testMacAppStoreMenuComplianceAndSandboxFallbackApps()
         testDockSpacerTilesParsingAndLayout()
+        testSecondaryMenuBarGeometryAndPreferencesWindowIntegration()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {

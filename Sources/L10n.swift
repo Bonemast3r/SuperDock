@@ -1395,4 +1395,121 @@ enum L10n {
             zh: "列表"
         )
     }
+
+    static var openPreferencesWindow: String {
+        tr(
+            en: "Preferences…",
+            es: "Preferencias…",
+            fr: "Préférences…",
+            de: "Einstellungen…",
+            pt: "Preferências…",
+            it: "Preferenze…",
+            ja: "環境設定…",
+            zh: "偏好设置…"
+        )
+    }
+
+    static var preferencesWindowTitle: String {
+        tr(
+            en: "MultiScreenDock Preferences",
+            es: "Preferencias de MultiScreenDock",
+            fr: "Préférences MultiScreenDock",
+            de: "MultiScreenDock Einstellungen",
+            pt: "Preferências do MultiScreenDock",
+            it: "Preferenze di MultiScreenDock",
+            ja: "MultiScreenDock 環境設定",
+            zh: "MultiScreenDock 偏好设置"
+        )
+    }
+
+    static var showSecondaryMenuBar: String {
+        tr(
+            en: "Show Top Menu Bar on Extra Displays",
+            es: "Mostrar barra de menús superior en monitores extra",
+            fr: "Afficher la barre des menus supérieure sur les écrans supplémentaires",
+            de: "Obere Menüleiste auf Zusatzmonitoren anzeigen",
+            pt: "Mostrar barra de menus superior nos monitores extras",
+            it: "Mostra barra dei menu superiore sui monitor aggiuntivi",
+            ja: "追加ディスプレイに上部メニューバーを表示",
+            zh: "在扩展显示器顶部显示菜单栏"
+        )
+    }
+
+    static var prefSectionVisibility: String {
+        tr(
+            en: "Visibility & Extra Bars",
+            es: "Visibilidad y barras extra",
+            fr: "Visibilité et barres supplémentaires",
+            de: "Sichtbarkeit & Zusatzleisten",
+            pt: "Visibilidade e barras extras",
+            it: "Visibilità e barre aggiuntive",
+            ja: "表示モードと追加バー",
+            zh: "显示模式与扩展栏"
+        )
+    }
+
+    static var prefSectionLayoutAndTheme: String {
+        tr(
+            en: "Position, Size & Appearance",
+            es: "Posición, tamaño y apariencia",
+            fr: "Position, taille et apparence",
+            de: "Position, Größe & Erscheinungsbild",
+            pt: "Posição, tamanho e aparência",
+            it: "Posizione, dimensioni e aspetto",
+            ja: "位置・サイズ・外観",
+            zh: "位置、大小与外观"
+        )
+    }
+
+    static var prefSectionDisplays: String {
+        tr(
+            en: "Connected Displays",
+            es: "Monitores conectados",
+            fr: "Écrans connectés",
+            de: "Verbundene Monitore",
+            pt: "Monitores conectados",
+            it: "Monitor collegati",
+            ja: "接続中のディスプレイ",
+            zh: "已连接的显示器"
+        )
+    }
+
+    static var prefSectionNativeIntegration: String {
+        tr(
+            en: "Native macOS Dock & System Integration",
+            es: "Integración con el Dock nativo y el sistema",
+            fr: "Intégration au Dock macOS et au système",
+            de: "macOS-Dock & Systemintegration",
+            pt: "Integração com o Dock do macOS e sistema",
+            it: "Integrazione Dock nativo e sistema",
+            ja: "ネイティブDockとシステム連携",
+            zh: "原生程序坞与系统集成"
+        )
+    }
+
+    static var menuBarSwitchApp: String {
+        tr(
+            en: "Running Applications",
+            es: "Aplicaciones abiertas",
+            fr: "Applications ouvertes",
+            de: "Geöffnete Programme",
+            pt: "Aplicativos abertos",
+            it: "Applicazioni aperte",
+            ja: "起動中のアプリケーション",
+            zh: "正在运行的应用程序"
+        )
+    }
+
+    static var menuBarEnableLiveMenus: String {
+        tr(
+            en: "Enable Live App Menus (File, Edit, View…)…",
+            es: "Activar menús en vivo de la app (Archivo, Edición, Ver…)…",
+            fr: "Activer les menus d’application en direct (Fichier, Édition…)…",
+            de: "Live-App-Menüs aktivieren (Ablage, Bearbeiten, Darstellung…)…",
+            pt: "Ativar menus do app ao vivo (Arquivo, Editar, Visualizar…)…",
+            it: "Attiva menu app in tempo reale (File, Modifica, Vista…)…",
+            ja: "アプリのライブメニュー（ファイル・編集・表示…）を有効化…",
+            zh: "启用应用实时菜单（文件、编辑、显示…）…"
+        )
+    }
 }

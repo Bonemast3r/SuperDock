@@ -31,7 +31,7 @@ final class UpdateChecker {
                 return trimmed
             }
         }
-        return "1.5.0"
+        return "1.6.0"
     }
 
     // MARK: - Pure Testable Helpers
