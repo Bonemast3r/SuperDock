@@ -1044,6 +1044,111 @@ func testMacAppStoreMenuComplianceAndSandboxFallbackApps() {
     L10n.overrideLanguageForTesting = nil
 }
 
+// 20. macOS Dock Spacers (spacer-tile and small-spacer-tile) Parsing, Layout & Wave Behavior
+func testDockSpacerTilesParsingAndLayout() {
+    let finderEntry: [String: Any] = [
+        "tile-type": "file-tile",
+        "tile-data": [
+            "file-label": "Finder",
+            "bundle-identifier": "com.apple.finder",
+            "file-data": [
+                "_CFURLString": "file:///System/Library/CoreServices/Finder.app/",
+                "_CFURLStringType": 15
+            ]
+        ]
+    ]
+    let smallSpacerWithData: [String: Any] = [
+        "tile-type": "small-spacer-tile",
+        "tile-data": ["file-label": ""]
+    ]
+    let regularSpacerNoData: [String: Any] = [
+        "tile-type": "spacer-tile"
+    ]
+
+    let parsedApps = DockModelReader.parsePersistentApps(from: [finderEntry, smallSpacerWithData, finderEntry, regularSpacerNoData])
+    expect(parsedApps.count == 4, "All 4 entries including both spacers must be preserved (got \(parsedApps.count))")
+    if parsedApps.count == 4 {
+        if case .application = parsedApps[0] {} else { expect(false, "Index 0 must be application") }
+        expect(parsedApps[1] == .spacer(isSmall: true), "Index 1 must be small spacer")
+        if case .application = parsedApps[2] {} else { expect(false, "Index 2 must be application") }
+        expect(parsedApps[3] == .spacer(isSmall: false), "Index 3 must be regular spacer")
+    }
+
+    let downloadsURL = URL(fileURLWithPath: "/Applications")
+    let dirEntry: [String: Any] = [
+        "tile-type": "directory-tile",
+        "tile-data": [
+            "file-label": "Applications",
+            "file-data": [
+                "_CFURLString": downloadsURL.absoluteString,
+                "_CFURLStringType": 15
+            ]
+        ]
+    ]
+    let parsedOthers = DockModelReader.parsePersistentOthers(from: [smallSpacerWithData, dirEntry, regularSpacerNoData])
+    expect(parsedOthers.count == 3, "persistent-others spacers must also be preserved (got \(parsedOthers.count))")
+    if parsedOthers.count == 3 {
+        expect(parsedOthers[0] == .spacer(isSmall: true), "Others index 0 must be small spacer")
+        if case .item = parsedOthers[1] {} else { expect(false, "Others index 1 must be item") }
+        expect(parsedOthers[2] == .spacer(isSmall: false), "Others index 2 must be regular spacer")
+    }
+
+    let dummy = NSImage()
+    let itemsWithSmallSpacer: [DockItem] = [
+        DockItem(id: "app-0", label: "Finder", kind: .finder, icon: dummy, isRunning: true, isFrontmost: false),
+        DockItem(id: "sp-small", label: "", kind: .spacer(isSmall: true), icon: dummy, isRunning: false, isFrontmost: false),
+        DockItem(id: "app-1", label: "Finder", kind: .finder, icon: dummy, isRunning: false, isFrontmost: false),
+        DockItem(id: "sep", label: "", kind: .separator, icon: dummy, isRunning: false, isFrontmost: false),
+        DockItem(id: "trash", label: "Trash", kind: .trash(isFull: false), icon: dummy, isRunning: false, isFrontmost: false)
+    ]
+    let itemsWithoutSpacer = itemsWithSmallSpacer.filter {
+        if case .spacer = $0.kind { return false }
+        return true
+    }
+    let iconSize: CGFloat = 48
+    let widthWithSmall = DockLayoutMath.barSize(for: itemsWithSmallSpacer, iconSize: iconSize).width
+    let widthWithout = DockLayoutMath.barSize(for: itemsWithoutSpacer, iconSize: iconSize).width
+    let pg = DockLayoutMath.tilePadAndGap(for: iconSize)
+    let smallW = DockLayoutMath.spacerWidth(isSmall: true, baseIconSize: iconSize, pad: pg.pad)
+    let regularW = DockLayoutMath.spacerWidth(isSmall: false, baseIconSize: iconSize, pad: pg.pad)
+    expect(regularW == iconSize + pg.pad * 2, "Regular spacer must match full tile width")
+    expect(smallW > 0 && smallW < regularW, "Small spacer width (\(smallW)) must be positive and narrower than regular spacer (\(regularW))")
+    expect(abs((widthWithSmall - widthWithout) - (smallW + pg.gap)) < 0.01, "Small spacer must increase bar width by spacerWidth + gap")
+
+    let waveSlots: [DockLayoutMath.WaveSlotInput] = itemsWithSmallSpacer.map { item in
+        switch item.kind {
+        case .separator: return .init(kind: .separator)
+        case .spacer(let isSmall): return .init(kind: .spacer(isSmall: isSmall))
+        case .finder, .application, .directoryOrFile, .trash: return .init(kind: .tile)
+        }
+    }
+    let rest = DockLayoutMath.computeWaveLayout(
+        slots: waveSlots,
+        baseIconSize: iconSize,
+        containerWidth: widthWithSmall + 116,
+        cursorXInContainer: nil,
+        envelope: 0
+    )
+    expect(abs(rest.barWidth - widthWithSmall) < 0.01, "Wave rest width with spacers must equal DockLayoutMath.barSize")
+    let spacerCenter = rest.barOriginXInContainer + rest.slots[1].tileOriginX + rest.slots[1].slotWidth * 0.5
+    let hoverOverSpacer = DockLayoutMath.computeWaveLayout(
+        slots: waveSlots,
+        baseIconSize: iconSize,
+        containerWidth: widthWithSmall + 116,
+        cursorXInContainer: spacerCenter,
+        envelope: 1.0
+    )
+    expect(hoverOverSpacer.hoveredSlotIndex == nil, "Hovering center of spacer must not select a hovered tile")
+
+    let sigSmall = DockLayoutMath.structuralSignature(for: itemsWithSmallSpacer)
+    let itemsWithRegularSpacer = itemsWithSmallSpacer.map {
+        $0.id == "sp-small"
+            ? DockItem(id: "sp-small", label: "", kind: .spacer(isSmall: false), icon: dummy, isRunning: false, isFrontmost: false)
+            : $0
+    }
+    expect(sigSmall != DockLayoutMath.structuralSignature(for: itemsWithRegularSpacer), "structuralSignature must distinguish small vs regular spacer")
+}
+
 @main
 struct TestRunner {
     static func main() {
@@ -1066,6 +1171,7 @@ struct TestRunner {
         testLightDarkAppearanceAndFullscreenDisplayDetection()
         testDockPositionLeftRightBottomGeometryAndNativeDockOverlap()
         testMacAppStoreMenuComplianceAndSandboxFallbackApps()
+        testDockSpacerTilesParsingAndLayout()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {
