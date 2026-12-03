@@ -401,8 +401,13 @@ final class DraggableStackItemControl: NSView, NSDraggingSource {
         FolderStackController.shared.didBeginOutgoingFileDrag()
     }
 
+    func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
+        MultiScreenController.shared.syncMousePassthroughNow()
+    }
+
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         FolderStackController.shared.didEndOutgoingFileDrag()
+        MultiScreenController.shared.syncMousePassthroughNow()
     }
 }
 
@@ -1389,8 +1394,12 @@ final class FolderStackController {
                 }
                 return event
             }
-            // If clicking the exact folder tile that opened this stack, let DockTileView.mouseDown handle toggling
+            // If clicking an interactive tile on the Dock bar (e.g. toggling the opening folder tile), let DockTileView handle it;
+            // clicking transparent headroom over an adjacent window must dismiss the stack immediately.
             if let barWin = self.activeBarPanel, event.window === barWin {
+                if barWin.contentView?.hitTest(event.locationInWindow) == nil {
+                    self.dismiss(animated: true)
+                }
                 return event
             }
             self.dismiss(animated: true)

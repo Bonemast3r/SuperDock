@@ -91,7 +91,7 @@ jobs:
   notarize:
     needs: gate
     if: needs.gate.outputs.ready == 'true'
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 45
     permissions:
       contents: write

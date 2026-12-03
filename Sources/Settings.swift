@@ -150,6 +150,7 @@ final class DockSettings {
         static let folderStackStyle = "folderStackStyle"
         static let appearanceMode = "appearanceMode"
         static let dockPosition = "dockPosition"
+        static let perScreenDockPositions = "perScreenDockPositions"
         static let showSecondaryMenuBar = "showSecondaryMenuBar"
         static let reserveDockSpaceForWindows = "reserveDockSpaceForWindows"
         static let dockPlistBookmarkData = "dockPlistBookmarkData"
@@ -420,7 +421,23 @@ final class DockSettings {
     }
 
     func effectiveDockEdge(nativeEdgeOverride: DockScreenEdge? = nil) -> DockScreenEdge {
-        switch dockPosition {
+        Self.resolveDockEdge(
+            overrideEdge: nil,
+            globalPosition: dockPosition,
+            nativeEdge: nativeEdgeOverride ?? Self.readNativeDockEdge()
+        )
+    }
+
+    /// Pure helper resolving a display's effective Dock edge from optional per-display override + global preference.
+    static func resolveDockEdge(
+        overrideEdge: DockScreenEdge?,
+        globalPosition: DockPositionPreference,
+        nativeEdge: DockScreenEdge
+    ) -> DockScreenEdge {
+        if let overrideEdge = overrideEdge {
+            return overrideEdge
+        }
+        switch globalPosition {
         case .bottom:
             return .bottom
         case .left:
@@ -428,8 +445,100 @@ final class DockSettings {
         case .right:
             return .right
         case .system:
-            return nativeEdgeOverride ?? Self.readNativeDockEdge()
+            return nativeEdge
         }
+    }
+
+    /// Dictionary mapping persistent display keys (`uuid:...` or `uuid:...@slot:1`) to explicit per-display Dock edges (`bottom`/`left`/`right`).
+    /// Displays absent from this dictionary follow the global `dockPosition` preference.
+    var perScreenDockPositions: [String: String] {
+        get { defaults.dictionary(forKey: Keys.perScreenDockPositions) as? [String: String] ?? [:] }
+        set {
+            defaults.set(newValue, forKey: Keys.perScreenDockPositions)
+            onChange?()
+        }
+    }
+
+    /// Pure helper reconciling single-monitor (`uuid:X`) and twin-monitor (`uuid:X@slot:1`) override keys
+    /// across hot-plug topology transitions so connecting or unplugging a twin display preserves the user's choice.
+    static func resolvePerScreenDockPositionOverride(
+        map: [String: String],
+        effectiveKey: String,
+        baseKey: String
+    ) -> DockScreenEdge? {
+        guard !map.isEmpty else { return nil }
+        if let raw = map[effectiveKey], let edge = DockScreenEdge(rawValue: raw) {
+            return edge
+        }
+        let slot1Key = "\(baseKey)@slot:1"
+        if effectiveKey == baseKey {
+            if let raw = map[slot1Key], let edge = DockScreenEdge(rawValue: raw) {
+                return edge
+            }
+        } else if effectiveKey == slot1Key {
+            let hasAnyExplicitSlot = map.keys.contains { $0.hasPrefix("\(baseKey)@slot:") }
+            if !hasAnyExplicitSlot, let raw = map[baseKey], let edge = DockScreenEdge(rawValue: raw) {
+                return edge
+            }
+        }
+        return nil
+    }
+
+    /// Pure helper returning an updated `perScreenDockPositions` map when setting or clearing (`nil` = Global) a display's override.
+    static func updatedPerScreenDockPositions(
+        map: [String: String],
+        edge: DockScreenEdge?,
+        effectiveKey: String,
+        baseKey: String
+    ) -> [String: String] {
+        var updated = map
+        let slot1Key = "\(baseKey)@slot:1"
+        if let edge = edge {
+            updated[effectiveKey] = edge.rawValue
+            if effectiveKey == baseKey {
+                updated.removeValue(forKey: slot1Key)
+            } else if effectiveKey == slot1Key {
+                updated.removeValue(forKey: baseKey)
+            }
+        } else {
+            updated.removeValue(forKey: effectiveKey)
+            if effectiveKey == baseKey {
+                updated.removeValue(forKey: slot1Key)
+            } else if effectiveKey == slot1Key {
+                updated.removeValue(forKey: baseKey)
+            }
+        }
+        return updated
+    }
+
+    /// Returns the explicit per-display Dock edge override (`bottom`/`left`/`right`) for `screen`, or `nil` when following the global setting.
+    func dockPositionOverride(for screen: NSScreen, among screens: [NSScreen] = NSScreen.screens) -> DockScreenEdge? {
+        let map = perScreenDockPositions
+        guard !map.isEmpty else { return nil }
+        let info = persistentScreenKeyInfo(for: screen, among: screens)
+        return Self.resolvePerScreenDockPositionOverride(map: map, effectiveKey: info.effectiveKey, baseKey: info.baseKey)
+    }
+
+    /// Sets (`bottom`/`left`/`right`) or clears (`nil` = Follow Global) the per-display Dock edge for `screen`.
+    func setDockPositionOverride(_ edge: DockScreenEdge?, for screen: NSScreen, among screens: [NSScreen] = NSScreen.screens) {
+        let info = persistentScreenKeyInfo(for: screen, among: screens)
+        perScreenDockPositions = Self.updatedPerScreenDockPositions(
+            map: perScreenDockPositions,
+            edge: edge,
+            effectiveKey: info.effectiveKey,
+            baseKey: info.baseKey
+        )
+    }
+
+    /// Returns the effective Dock edge for a specific `screen` (honoring any per-display override first, otherwise global `dockPosition`).
+    func effectiveDockEdge(
+        for screen: NSScreen,
+        among screens: [NSScreen] = NSScreen.screens,
+        nativeEdgeOverride: DockScreenEdge? = nil
+    ) -> DockScreenEdge {
+        let overrideEdge = dockPositionOverride(for: screen, among: screens)
+        let native = nativeEdgeOverride ?? Self.readNativeDockEdge()
+        return Self.resolveDockEdge(overrideEdge: overrideEdge, globalPosition: dockPosition, nativeEdge: native)
     }
 
     func isEffectiveDarkAppearance(systemIsDarkOverride: Bool? = nil) -> Bool {

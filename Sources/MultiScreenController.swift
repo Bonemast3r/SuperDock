@@ -1,6 +1,12 @@
 import Cocoa
+import ApplicationServices
 
 enum DockWindowOverlapDetector {
+    struct StandardWindowInfo {
+        let pid: pid_t
+        let rectInAppKit: NSRect
+    }
+
     static let ignoredOwnerNames: Set<String> = [
         "Window Server",
         "Dock",
@@ -22,8 +28,17 @@ enum DockWindowOverlapDetector {
         ownPID: pid_t = ProcessInfo.processInfo.processIdentifier,
         primaryScreenHeight: CGFloat
     ) -> NSRect? {
+        standardWindowInfoInAppKit(from: entry, ownPID: ownPID, primaryScreenHeight: primaryScreenHeight)?.rectInAppKit
+    }
+
+    static func standardWindowInfoInAppKit(
+        from entry: [String: Any],
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+        primaryScreenHeight: CGFloat
+    ) -> StandardWindowInfo? {
         guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0 else { return nil }
-        if let pid = entry[kCGWindowOwnerPID as String] as? pid_t, pid == ownPID { return nil }
+        let pid = (entry[kCGWindowOwnerPID as String] as? pid_t) ?? 0
+        if pid == ownPID { return nil }
         if let alpha = entry[kCGWindowAlpha as String] as? Double, alpha <= 0.05 { return nil }
         if let onScreen = entry[kCGWindowIsOnscreen as String] as? Bool, !onScreen { return nil }
         if let ownerName = entry[kCGWindowOwnerName as String] as? String,
@@ -36,14 +51,19 @@ enum DockWindowOverlapDetector {
               cgRect.height >= 60 else {
             return nil
         }
-        return DockLayoutMath.quartzRectToAppKit(cgRect, primaryScreenHeight: primaryScreenHeight)
+        let rect = DockLayoutMath.quartzRectToAppKit(cgRect, primaryScreenHeight: primaryScreenHeight)
+        return StandardWindowInfo(pid: pid, rectInAppKit: rect)
     }
 
     /// Queries on-screen standard application windows (layer 0) using public CoreGraphics metadata
     /// (`CGWindowListCopyWindowInfo`, which requires zero Accessibility or Screen Recording permissions)
     /// and converts their bounds into AppKit global screen coordinates.
     static func currentStandardWindowRectsInAppKit(screens: [NSScreen] = NSScreen.screens) -> [NSRect] {
-        guard let primary = screens.first else { return [] }
+        currentStandardWindowsInAppKit(screens: screens).map { $0.rectInAppKit }
+    }
+
+    static func currentStandardWindowsInAppKit(screens: [NSScreen] = NSScreen.screens) -> [StandardWindowInfo] {
+        guard let primary = screens.first(where: { $0.frame.origin == .zero }) ?? screens.first else { return [] }
         let primaryHeight = primary.frame.height
         let ownPID = ProcessInfo.processInfo.processIdentifier
 
@@ -55,7 +75,7 @@ enum DockWindowOverlapDetector {
         }
 
         return infoList.compactMap {
-            standardWindowRectInAppKit(from: $0, ownPID: ownPID, primaryScreenHeight: primaryHeight)
+            standardWindowInfoInAppKit(from: $0, ownPID: ownPID, primaryScreenHeight: primaryHeight)
         }
     }
 }
@@ -75,6 +95,9 @@ final class MultiScreenController {
     private var cachedAutoHideScreens: [ScreenAutoHideContext] = []
     private var smartOverlappedScreenKeys: Set<String> = []
     private var fullscreenSuppressedScreenKeys: Set<String> = []
+    private var axFullscreenCache: [String: (isFullscreen: Bool, checkedAt: CFAbsoluteTime)] = [:]
+    private var axFullscreenPendingKeys: Set<String> = []
+    private var axFullscreenGeneration: UInt64 = 0
 
     private var revealWorkItems: [String: DispatchWorkItem] = [:]
     private var hideWorkItems: [String: DispatchWorkItem] = [:]
@@ -94,6 +117,7 @@ final class MultiScreenController {
     func start() {
         DockSettings.shared.migrateLegacyDisabledScreenKeysIfNeeded()
         DockSettings.shared.onChange = { [weak self] in
+            DockWindowSpaceReserver.shared.invalidatePendingAdjustments()
             self?.cancelAllPendingTransitions()
             self?.refreshAll(forceLayout: true)
         }
@@ -107,12 +131,12 @@ final class MultiScreenController {
             NSWorkspace.didTerminateApplicationNotification,
             NSWorkspace.didActivateApplicationNotification,
             NSWorkspace.didHideApplicationNotification,
-            NSWorkspace.didUnhideApplicationNotification,
-            NSWorkspace.activeSpaceDidChangeNotification
+            NSWorkspace.didUnhideApplicationNotification
         ]
         for name in wsEvents {
             wsnc.addObserver(self, selector: #selector(handleWorkspaceEvent), name: name, object: nil)
         }
+        wsnc.addObserver(self, selector: #selector(handleActiveSpaceDidChange), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         wsnc.addObserver(self, selector: #selector(handleScreensDidSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
         wsnc.addObserver(self, selector: #selector(handleScreensDidWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
 
@@ -141,7 +165,7 @@ final class MultiScreenController {
     private func syncMouseMonitors(shouldListen: Bool) {
         if shouldListen {
             guard globalMouseMonitor == nil, localMouseMonitor == nil else { return }
-            let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+            let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
 
             globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
                 self?.throttledMouseCheck()
@@ -176,7 +200,26 @@ final class MultiScreenController {
         }
     }
 
+    func refreshMouseMonitorState() {
+        let anyActiveHover = panelsByScreenKey.values.contains { $0.isRevealed && $0.needsActiveHoverTracking }
+        syncMouseMonitors(shouldListen: !isScreensAsleep && (!cachedAutoHideScreens.isEmpty || anyActiveHover))
+    }
+
+    func syncMousePassthroughNow() {
+        syncRevealedPanelsMousePassthrough(at: NSEvent.mouseLocation)
+    }
+
+    private func syncRevealedPanelsMousePassthrough(at mousePos: NSPoint) {
+        for panel in panelsByScreenKey.values where panel.isRevealed {
+            panel.syncMousePassthrough(at: mousePos)
+        }
+    }
+
     private func throttledMouseCheck() {
+        let mousePos = NSEvent.mouseLocation
+        // Zero-latency click-through sync so transparent Dock headroom never swallows clicks on adjacent window controls
+        syncRevealedPanelsMousePassthrough(at: mousePos)
+
         guard !cachedAutoHideScreens.isEmpty else { return }
         let now = CFAbsoluteTimeGetCurrent()
         let elapsed = now - lastMouseEvalTime
@@ -187,7 +230,9 @@ final class MultiScreenController {
                 guard let self = self else { return }
                 self.trailingMouseEval = nil
                 self.lastMouseEvalTime = CFAbsoluteTimeGetCurrent()
-                self.evaluateAutoHideState(at: NSEvent.mouseLocation)
+                let pos = NSEvent.mouseLocation
+                self.syncRevealedPanelsMousePassthrough(at: pos)
+                self.evaluateAutoHideState(at: pos)
             }
             trailingMouseEval = work
             DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: work)
@@ -196,13 +241,24 @@ final class MultiScreenController {
         trailingMouseEval?.cancel()
         trailingMouseEval = nil
         lastMouseEvalTime = now
-        evaluateAutoHideState(at: NSEvent.mouseLocation)
+        evaluateAutoHideState(at: mousePos)
     }
 
     @objc private func handleScreenChange() {
+        axFullscreenGeneration &+= 1
+        axFullscreenCache.removeAll()
+        axFullscreenPendingKeys.removeAll()
+        DockWindowSpaceReserver.shared.invalidatePendingAdjustments()
         HoverBubbleController.shared.hide()
         cancelAllPendingTransitions()
         refreshAll(forceLayout: true)
+    }
+
+    @objc private func handleActiveSpaceDidChange() {
+        axFullscreenGeneration &+= 1
+        axFullscreenCache.removeAll()
+        axFullscreenPendingKeys.removeAll()
+        handleWorkspaceEvent()
     }
 
     @objc private func handleWorkspaceEvent() {
@@ -216,6 +272,7 @@ final class MultiScreenController {
 
     @objc private func handleScreensDidSleep() {
         isScreensAsleep = true
+        syncMouseMonitors(shouldListen: false)
     }
 
     @objc private func handleScreensDidWake() {
@@ -241,25 +298,31 @@ final class MultiScreenController {
               settings.reserveDockSpaceForWindows else {
             return
         }
-        let edge = settings.effectiveDockEdge()
         let avoidOverlap = settings.avoidNativeDockOverlap
-        var specs: [(frame: NSRect, thickness: CGFloat)] = []
+        var specs: [DockWindowSpaceReserver.ScreenReservationSpec] = []
         for screen in screens where settings.isScreenEnabled(screen) {
+            let screenEdge = settings.effectiveDockEdge(for: screen, among: screens)
             let suppressedByNative = avoidOverlap && DockLayoutMath.isNativeDockVisible(
-                on: edge,
+                on: screenEdge,
                 screenFrame: screen.frame,
                 visibleFrame: screen.visibleFrame
             )
             if suppressedByNative { continue }
             let key = settings.runtimeScreenKey(for: screen)
             let thickness = panelsByScreenKey[key]?.currentDockThickness ?? max(44.0, settings.iconSize + 18.0)
-            specs.append((frame: screen.frame, thickness: thickness))
+            var usableVisible = screen.visibleFrame
+            if let menuBar = menuBarsByScreenKey[key], menuBar.isVisible {
+                let topLimit = min(usableVisible.maxY, menuBar.frame.minY)
+                if topLimit > usableVisible.minY + 200 {
+                    usableVisible.size.height = topLimit - usableVisible.minY
+                }
+            }
+            specs.append(.init(frame: screen.frame, visibleFrame: usableVisible, thickness: thickness, edge: screenEdge))
         }
         guard !specs.isEmpty else { return }
         DockWindowSpaceReserver.shared.adjustFrontmostWindowIfNeeded(
             screens: screens,
-            eligibleDockThicknessByScreenFrame: specs,
-            edge: edge,
+            eligibleSpecs: specs,
             bottomMargin: settings.bottomMargin
         )
     }
@@ -283,11 +346,16 @@ final class MultiScreenController {
         guard hasAnyEnabledScreen else { return }
 
         let mode = settings.visibilityMode
+        if mode == .alwaysVisible && settings.reserveDockSpaceForWindows {
+            triggerWindowSpaceReservationIfNeeded(screens: screens)
+        }
+
         if mode == .smartAutoHide || !settings.showOverFullScreen {
-            let windowRects = DockWindowOverlapDetector.currentStandardWindowRectsInAppKit(screens: screens)
+            let windows = DockWindowOverlapDetector.currentStandardWindowsInAppKit(screens: screens)
+            let windowRects = windows.map { $0.rectInAppKit }
             let currentFullscreen = settings.showOverFullScreen
                 ? Set<String>()
-                : computeFullscreenScreenKeys(screens: screens, windowRects: windowRects)
+                : computeFullscreenScreenKeys(screens: screens, windows: windows)
             let currentOverlapped = (mode == .smartAutoHide)
                 ? computeCurrentSmartOverlappedKeys(screens: screens, windowRects: windowRects)
                 : Set<String>()
@@ -297,9 +365,8 @@ final class MultiScreenController {
             }
         }
 
-        if mode == .alwaysVisible && settings.reserveDockSpaceForWindows {
-            triggerWindowSpaceReservationIfNeeded(screens: screens)
-        }
+        // Self-heal passthrough state after cursor warps or external drag completions
+        syncRevealedPanelsMousePassthrough(at: NSEvent.mouseLocation)
 
         if !cachedAutoHideScreens.isEmpty {
             evaluateAutoHideState(at: NSEvent.mouseLocation)
@@ -308,19 +375,161 @@ final class MultiScreenController {
 
     private func computeFullscreenScreenKeys(
         screens: [NSScreen] = NSScreen.screens,
-        windowRects: [NSRect]? = nil
+        windows: [DockWindowOverlapDetector.StandardWindowInfo]? = nil
     ) -> Set<String> {
         let settings = DockSettings.shared
         guard !settings.showOverFullScreen else { return [] }
-        let rects = windowRects ?? DockWindowOverlapDetector.currentStandardWindowRectsInAppKit(screens: screens)
-        guard !rects.isEmpty else { return [] }
+        let allWindows = windows ?? DockWindowOverlapDetector.currentStandardWindowsInAppKit(screens: screens)
+        guard !allWindows.isEmpty else { return [] }
+
+        let primaryHeight = (screens.first(where: { $0.frame.origin == .zero }) ?? screens.first)?.frame.height ?? 1080.0
+        let now = CFAbsoluteTimeGetCurrent()
         var fullscreenKeys = Set<String>()
+
         for screen in screens where settings.isScreenEnabled(screen) {
-            if DockLayoutMath.doesAnyWindowFillScreen(screenFrame: screen.frame, windowRectsInAppKit: rects) {
-                fullscreenKeys.insert(settings.runtimeScreenKey(for: screen))
+            let fillingWindows = allWindows.filter {
+                DockLayoutMath.doesAnyWindowFillScreen(screenFrame: screen.frame, windowRectsInAppKit: [$0.rectInAppKit])
             }
+            guard !fillingWindows.isEmpty else { continue }
+
+            let key = settings.runtimeScreenKey(for: screen)
+            let hasNativeTopMenuBar = SecondaryMenuBarLayoutMath.isNativeTopMenuBarVisible(
+                screenFrame: screen.frame,
+                visibleFrame: screen.visibleFrame
+            )
+            // When macOS shows a native top menu bar on this screen, a normal maximized window stops 20+ pt
+            // below screenFrame.maxY, so filling 100% of screenFrame unambiguously indicates a fullscreen app.
+            if hasNativeTopMenuBar {
+                fullscreenKeys.insert(key)
+                continue
+            }
+
+            // On secondary displays without a native top menu bar (visibleFrame == screenFrame, e.g. when
+            // "Displays have separate Spaces" is off), a normal maximized/Filled window also covers 100% of
+            // screenFrame. Verify AXFullScreen / borderless subrole asynchronously so normal maximized windows
+            // (e.g. Chrome Fill) do NOT falsely hide the Dock or secondary menu bar.
+            guard LiveAppMenuIntrospector.isAccessibilityTrusted else {
+                // Without Accessibility (e.g. sandboxed MAS build), keep the Dock visible on topInset==0 secondary
+                // displays unless the window actually runs in a separate fullscreen space.
+                continue
+            }
+
+            let pid = fillingWindows[0].pid
+            let cacheKey = "\(key)|\(pid)"
+            if let cached = axFullscreenCache[cacheKey], (now - cached.checkedAt) < 1.2 {
+                if cached.isFullscreen {
+                    fullscreenKeys.insert(key)
+                }
+                continue
+            }
+
+            // Preserve last known state while async check refreshes; default to false for first sighting so
+            // normal maximizing never flickers the Dock off.
+            if axFullscreenCache[cacheKey]?.isFullscreen == true {
+                fullscreenKeys.insert(key)
+            }
+            scheduleAsyncFullscreenCheck(cacheKey: cacheKey, pid: pid, screenFrame: screen.frame, primaryHeight: primaryHeight)
         }
         return fullscreenKeys
+    }
+
+    private func scheduleAsyncFullscreenCheck(cacheKey: String, pid: pid_t, screenFrame: NSRect, primaryHeight: CGFloat) {
+        guard pid > 0, !axFullscreenPendingKeys.contains(cacheKey) else { return }
+        axFullscreenPendingKeys.insert(cacheKey)
+        let capturedGeneration = axFullscreenGeneration
+
+        LiveAppMenuIntrospector.axQueue.async { [weak self] in
+            let appElem = AXUIElementCreateApplication(pid)
+            LiveAppMenuIntrospector.applyTimeout(appElem, seconds: 0.25)
+
+            func inspectWindow(_ winElem: AXUIElement) -> (matchesScreen: Bool, isFullscreen: Bool) {
+                LiveAppMenuIntrospector.applyTimeout(winElem, seconds: 0.2)
+                var minRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(winElem, kAXMinimizedAttribute as CFString, &minRef) == .success,
+                   ((minRef as? NSNumber)?.boolValue == true) {
+                    return (false, false)
+                }
+                var posRef: CFTypeRef?
+                var sizeRef: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(winElem, kAXPositionAttribute as CFString, &posRef) == .success,
+                      AXUIElementCopyAttributeValue(winElem, kAXSizeAttribute as CFString, &sizeRef) == .success,
+                      let posVal = posRef, CFGetTypeID(posVal) == AXValueGetTypeID(),
+                      let sizeVal = sizeRef, CFGetTypeID(sizeVal) == AXValueGetTypeID() else {
+                    return (false, false)
+                }
+                var cgPos = CGPoint.zero
+                var cgSize = CGSize.zero
+                guard AXValueGetValue(unsafeBitCast(posVal, to: AXValue.self), .cgPoint, &cgPos),
+                      AXValueGetValue(unsafeBitCast(sizeVal, to: AXValue.self), .cgSize, &cgSize) else {
+                    return (false, false)
+                }
+                let akRect = DockLayoutMath.quartzRectToAppKit(CGRect(origin: cgPos, size: cgSize), primaryScreenHeight: primaryHeight)
+                guard DockLayoutMath.doesAnyWindowFillScreen(screenFrame: screenFrame, windowRectsInAppKit: [akRect]) else {
+                    return (false, false)
+                }
+                var fsRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(winElem, "AXFullScreen" as CFString, &fsRef) == .success,
+                   ((fsRef as? NSNumber)?.boolValue == true) {
+                    return (true, true)
+                }
+                var subroleRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(winElem, kAXSubroleAttribute as CFString, &subroleRef) == .success,
+                   let subrole = subroleRef as? String,
+                   subrole != (kAXStandardWindowSubrole as String) {
+                    return (true, true)
+                }
+                return (true, false)
+            }
+
+            var isActuallyFullscreen = false
+            var resolvedFromActiveWindow = false
+
+            // Prioritize focused/main window on the active Space before scanning all kAXWindowsAttribute
+            for attr in [kAXFocusedWindowAttribute as CFString, kAXMainWindowAttribute as CFString] {
+                var wRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(appElem, attr, &wRef) == .success,
+                   let winElem = LiveAppMenuIntrospector.asAXElement(wRef) {
+                    let result = inspectWindow(winElem)
+                    if result.matchesScreen {
+                        isActuallyFullscreen = result.isFullscreen
+                        resolvedFromActiveWindow = true
+                        break
+                    }
+                }
+            }
+
+            if !resolvedFromActiveWindow {
+                var sawMatchingFullscreen = false
+                var sawMatchingStandard = false
+                var windowsRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(appElem, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+                   let axWindows = windowsRef as? [AXUIElement] {
+                    for winElem in axWindows.prefix(12) {
+                        let result = inspectWindow(winElem)
+                        guard result.matchesScreen else { continue }
+                        if result.isFullscreen {
+                            sawMatchingFullscreen = true
+                        } else {
+                            sawMatchingStandard = true
+                        }
+                    }
+                }
+                // Treat ambiguous cross-Space matches (both a standard maximized window and a fullscreen window
+                // on another Space matching screenFrame) as non-fullscreen so we never falsely hide the Dock.
+                isActuallyFullscreen = sawMatchingFullscreen && !sawMatchingStandard
+            }
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.axFullscreenPendingKeys.remove(cacheKey)
+                guard self.axFullscreenGeneration == capturedGeneration else { return }
+                let prev = self.axFullscreenCache[cacheKey]?.isFullscreen
+                self.axFullscreenCache[cacheKey] = (isFullscreen: isActuallyFullscreen, checkedAt: CFAbsoluteTimeGetCurrent())
+                if prev != isActuallyFullscreen {
+                    self.refreshAll(forceLayout: false)
+                }
+            }
+        }
     }
 
     private func computeCurrentSmartOverlappedKeys(
@@ -342,12 +551,15 @@ final class MultiScreenController {
     }
 
     private func computeNativeInsetsSignature() -> String {
-        let edgeRaw = DockSettings.shared.effectiveDockEdge().rawValue
-        let screensSig = NSScreen.screens.map { s in
+        let screens = NSScreen.screens
+        let settings = DockSettings.shared
+        let edgeRaw = settings.effectiveDockEdge().rawValue
+        let screensSig = screens.map { s in
             let insetBottom = Int(round(s.visibleFrame.minY - s.frame.minY))
             let insetLeft = Int(round(s.visibleFrame.minX - s.frame.minX))
             let insetRight = Int(round(s.frame.maxX - s.visibleFrame.maxX))
-            return "\(DockSettings.shared.runtimeScreenKey(for: s)):\(insetBottom),\(insetLeft),\(insetRight)"
+            let sEdge = settings.effectiveDockEdge(for: s, among: screens).rawValue
+            return "\(settings.runtimeScreenKey(for: s)):\(sEdge):\(insetBottom),\(insetLeft),\(insetRight)"
         }.joined(separator: "|")
         return "\(edgeRaw)#\(screensSig)"
     }
@@ -394,24 +606,25 @@ final class MultiScreenController {
 
         let needWindowScan = (mode == .smartAutoHide) || !settings.showOverFullScreen
         let hasAnyEnabledScreen = screens.contains { settings.isScreenEnabled($0) }
-        let windowRects = (needWindowScan && hasAnyEnabledScreen)
-            ? DockWindowOverlapDetector.currentStandardWindowRectsInAppKit(screens: screens)
+        let standardWindows = (needWindowScan && hasAnyEnabledScreen)
+            ? DockWindowOverlapDetector.currentStandardWindowsInAppKit(screens: screens)
             : []
+        let windowRects = standardWindows.map { $0.rectInAppKit }
         fullscreenSuppressedScreenKeys = settings.showOverFullScreen
             ? []
-            : computeFullscreenScreenKeys(screens: screens, windowRects: windowRects)
+            : computeFullscreenScreenKeys(screens: screens, windows: standardWindows)
 
-        let activeEdge = settings.effectiveDockEdge()
         let plans: [ScreenPlan] = screens.map { screen in
             let key = settings.runtimeScreenKey(for: screen)
             let enabled = settings.isScreenEnabled(screen)
+            let screenEdge = settings.effectiveDockEdge(for: screen, among: screens)
             let suppressedByNativeDock = avoidOverlap && DockLayoutMath.isNativeDockVisible(
-                on: activeEdge,
+                on: screenEdge,
                 screenFrame: screen.frame,
                 visibleFrame: screen.visibleFrame
             )
             let suppressedByFullscreen = !settings.showOverFullScreen && fullscreenSuppressedScreenKeys.contains(key)
-            let hasBelow = DockLayoutMath.hasAdjacentMonitor(on: activeEdge, targetFrame: screen.frame, among: allFrames)
+            let hasBelow = DockLayoutMath.hasAdjacentMonitor(on: screenEdge, targetFrame: screen.frame, among: allFrames)
             // Secondary top menu bar eligibility is decoupled from the Dock edge and automatically yields
             // whenever macOS is already displaying a native top menu bar on that screen.
             let nativeTopBarVisible = SecondaryMenuBarLayoutMath.isNativeTopMenuBarVisible(
@@ -487,7 +700,7 @@ final class MultiScreenController {
             }
             .map { ScreenAutoHideContext(screen: $0.screen, runtimeKey: $0.key, hasBelow: $0.hasBelow) }
 
-        syncMouseMonitors(shouldListen: !cachedAutoHideScreens.isEmpty)
+        refreshMouseMonitorState()
 
         for plan in eligiblePlans {
             let screen = plan.screen
@@ -534,6 +747,7 @@ final class MultiScreenController {
             menuBarsByScreenKey.removeValue(forKey: key)
         }
 
+        syncRevealedPanelsMousePassthrough(at: NSEvent.mouseLocation)
         triggerWindowSpaceReservationIfNeeded(screens: screens)
         PreferencesWindowController.shared.refreshIfVisible()
         lastNativeInsetsSignature = computeNativeInsetsSignature()
@@ -646,7 +860,7 @@ final class MultiScreenController {
                 hint = EdgeHintPanel(screen: screen)
                 hintsByScreenKey[key] = hint
             }
-            hint.updatePosition(on: screen)
+            hint.updatePosition(on: screen, edge: DockSettings.shared.effectiveDockEdge(for: screen))
             if !hint.isVisible {
                 hint.alphaValue = 0.0
                 hint.orderFrontRegardless()

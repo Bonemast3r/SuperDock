@@ -41,15 +41,17 @@ enum SecondaryMenuBarLayoutMath {
     }
 }
 
-// MARK: - Always-Visible Dock Window Space Reservation Math (Issue #8)
+// MARK: - Always-Visible Dock Window Space Reservation Math (Issue #8 / #9)
 
 enum DockWindowSpaceMath {
-    /// Computes an adjusted AppKit-coordinate window frame if a standard maximized/large window intrudes
+    /// Computes an idempotent AppKit-coordinate window frame when a large/maximized window intrudes
     /// underneath an Always Visible MultiScreenDock panel on `edge`.
-    /// Returns `nil` when no adjustment is needed (wrong screen, native fullscreen, small non-maximized window, or already clear).
+    /// Uses screen-bound maximums (never subtracting `delta` repeatedly from the current size), so even if an app
+    /// resists moving its origin, the window can never enter a shrinking loop.
     static func clampedWindowRect(
         windowAppKitRect: NSRect,
         screenFrame: NSRect,
+        visibleFrame: NSRect? = nil,
         dockThickness: CGFloat,
         edge: DockScreenEdge,
         margin: CGFloat
@@ -61,47 +63,81 @@ enum DockWindowSpaceMath {
         let center = NSPoint(x: windowAppKitRect.midX, y: windowAppKitRect.midY)
         guard screenFrame.contains(center) else { return nil }
 
-        // Never alter native fullscreen windows filling virtually the entire physical display
-        if windowAppKitRect.width >= screenFrame.width - 2 && windowAppKitRect.height >= screenFrame.height - 2 {
-            // Standard macOS maximized windows on a secondary display with no native menu bar can match screenFrame;
-            // only skip here if caller already checked AXFullScreen — allow clamping below unless height/width collapse.
-        }
-
-        let clearance = dockThickness + max(0, margin) + 2.0
+        let clearance = dockThickness + max(0, margin) + 4.0
         var adjusted = windowAppKitRect
 
         switch edge {
         case .bottom:
             let minAllowedY = screenFrame.minY + clearance
             guard windowAppKitRect.minY < minAllowedY - 1.0 else { return nil }
-            // Only adjust large/maximized windows (spanning at least 55% of screen height) so small manually placed windows are left untouched
+            // Only adjust large/maximized windows (spanning at least 55% of screen height)
             guard windowAppKitRect.height >= screenFrame.height * 0.55 else { return nil }
-            let delta = minAllowedY - windowAppKitRect.minY
-            let newH = windowAppKitRect.height - delta
-            guard newH >= 200 else { return nil }
-            adjusted.origin.y = minAllowedY
-            adjusted.size.height = round(newH)
+            let topLimit = min(screenFrame.maxY, visibleFrame?.maxY ?? windowAppKitRect.maxY)
+            let maxAllowedH = floor(topLimit - minAllowedY)
+            guard maxAllowedH >= 200 else { return nil }
+            let newH = min(round(windowAppKitRect.height), maxAllowedH)
+            adjusted.origin.y = round(minAllowedY)
+            adjusted.size.height = newH
 
         case .left:
             let minAllowedX = screenFrame.minX + clearance
             guard windowAppKitRect.minX < minAllowedX - 1.0 else { return nil }
             guard windowAppKitRect.width >= screenFrame.width * 0.55 else { return nil }
-            let delta = minAllowedX - windowAppKitRect.minX
-            let newW = windowAppKitRect.width - delta
-            guard newW >= 240 else { return nil }
-            adjusted.origin.x = minAllowedX
-            adjusted.size.width = round(newW)
+            let maxAllowedW = floor(screenFrame.maxX - minAllowedX)
+            guard maxAllowedW >= 240 else { return nil }
+            let newW = min(round(windowAppKitRect.width), maxAllowedW)
+            adjusted.origin.x = round(minAllowedX)
+            adjusted.size.width = newW
 
         case .right:
             let maxAllowedRight = screenFrame.maxX - clearance
             guard windowAppKitRect.maxX > maxAllowedRight + 1.0 else { return nil }
             guard windowAppKitRect.width >= screenFrame.width * 0.55 else { return nil }
-            let newW = maxAllowedRight - windowAppKitRect.minX
-            guard newW >= 240 else { return nil }
-            adjusted.size.width = round(newW)
+            let anchoredMinX = max(screenFrame.minX, windowAppKitRect.minX)
+            let anchoredRoom = floor(maxAllowedRight - anchoredMinX)
+            if anchoredRoom >= 240 {
+                // Keep minX anchored so wide offset windows trim cleanly without teleporting to screen.minX
+                let newW = min(round(windowAppKitRect.width), anchoredRoom)
+                adjusted.origin.x = round(anchoredMinX)
+                adjusted.size.width = newW
+            } else {
+                let maxAllowedW = floor(maxAllowedRight - screenFrame.minX)
+                guard maxAllowedW >= 240 else { return nil }
+                let newW = min(round(windowAppKitRect.width), maxAllowedW)
+                let newX = max(screenFrame.minX, maxAllowedRight - newW)
+                adjusted.origin.x = round(newX)
+                adjusted.size.width = newW
+            }
+        }
+
+        if abs(adjusted.origin.x - windowAppKitRect.origin.x) < 1.0
+            && abs(adjusted.origin.y - windowAppKitRect.origin.y) < 1.0
+            && abs(adjusted.size.width - windowAppKitRect.size.width) < 1.0
+            && abs(adjusted.size.height - windowAppKitRect.size.height) < 1.0 {
+            return nil
         }
 
         return adjusted
+    }
+
+    /// Returns true ONLY when the post-write window rectangle actually cleared the Dock edge AND stayed safely
+    /// within `screenFrame` (and below `visibleFrame.maxY` on `.bottom` so title bars never slide under the menu bar).
+    static func didWindowSettleSafely(
+        after: NSRect,
+        target: NSRect,
+        screenFrame: NSRect,
+        edge: DockScreenEdge,
+        visibleFrame: NSRect? = nil
+    ) -> Bool {
+        switch edge {
+        case .left:
+            return after.minX >= target.minX - 4.0 && after.maxX <= screenFrame.maxX + 4.0
+        case .right:
+            return after.maxX <= target.maxX + 4.0 && after.minX >= screenFrame.minX - 4.0
+        case .bottom:
+            let topLimit = (visibleFrame ?? screenFrame).maxY
+            return after.minY >= target.minY - 4.0 && after.maxY <= topLimit + 4.0
+        }
     }
 }
 
@@ -334,20 +370,138 @@ enum LiveAppMenuIntrospector {
     }
 }
 
-// MARK: - Always-Visible Dock Window Space Reserver (Issue #8)
+// MARK: - Always-Visible Dock Window Space Reserver (Issue #8 / #9)
 
 final class DockWindowSpaceReserver {
     static let shared = DockWindowSpaceReserver()
 
+    struct ScreenReservationSpec {
+        let frame: NSRect
+        let visibleFrame: NSRect
+        let thickness: CGFloat
+        let edge: DockScreenEdge
+    }
+
+    private let stateLock = NSLock()
+    private var configGeneration: UInt64 = 0
+    private var isJobInFlight: Bool = false
+
+    // Accessed strictly on LiveAppMenuIntrospector.axQueue
     private var lastAdjustmentSignature: String = ""
     private var lastAdjustmentTime: CFAbsoluteTime = 0
+    private var failedAttemptsByKey: [String: CFAbsoluteTime] = [:]
+    private var lastSuccessByWinHash: [UInt: (preKey: String, at: CFAbsoluteTime)] = [:]
 
     private init() {}
 
+    func invalidatePendingAdjustments() {
+        stateLock.lock()
+        configGeneration &+= 1
+        stateLock.unlock()
+    }
+
+    private func currentGeneration() -> UInt64 {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return configGeneration
+    }
+
+    private static func windowKey(pid: pid_t, winHash: UInt, rect: NSRect, edge: DockScreenEdge) -> String {
+        "\(pid)|\(winHash)|\(Int(round(rect.origin.x)))|\(Int(round(rect.origin.y)))|\(Int(round(rect.width)))|\(Int(round(rect.height)))|\(edge.rawValue)"
+    }
+
+    private static func isAnyMouseButtonDown() -> Bool {
+        CGEventSource.buttonState(.combinedSessionState, button: .left)
+            || CGEventSource.buttonState(.combinedSessionState, button: .right)
+    }
+
+    private static func readAXWindowRect(_ winElem: AXUIElement) -> (pos: CGPoint, size: CGSize)? {
+        var posRef: CFTypeRef?
+        var sizeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(winElem, kAXPositionAttribute as CFString, &posRef) == .success,
+              AXUIElementCopyAttributeValue(winElem, kAXSizeAttribute as CFString, &sizeRef) == .success,
+              let posVal = posRef, CFGetTypeID(posVal) == AXValueGetTypeID(),
+              let sizeVal = sizeRef, CFGetTypeID(sizeVal) == AXValueGetTypeID() else {
+            return nil
+        }
+        var cgPos = CGPoint.zero
+        var cgSize = CGSize.zero
+        guard AXValueGetValue(unsafeBitCast(posVal, to: AXValue.self), .cgPoint, &cgPos),
+              AXValueGetValue(unsafeBitCast(sizeVal, to: AXValue.self), .cgSize, &cgSize) else {
+            return nil
+        }
+        return (cgPos, cgSize)
+    }
+
+    private static func writeAXWindowFrame(
+        winElem: AXUIElement,
+        targetPos: CGPoint,
+        targetSize: CGSize,
+        needsShrink: Bool,
+        needsMove: Bool,
+        primaryHeight: CGFloat,
+        clampedAppKit: NSRect,
+        screenFrame: NSRect,
+        visibleFrame: NSRect,
+        edge: DockScreenEdge
+    ) -> (settled: Bool, afterAppKit: NSRect?) {
+        var qPos = targetPos
+        var qSize = targetSize
+
+        if needsShrink {
+            guard let axSize = AXValueCreate(.cgSize, &qSize),
+                  AXUIElementSetAttributeValue(winElem, kAXSizeAttribute as CFString, axSize) == .success else {
+                // Do not move a full-width window off-screen if the app refused to shrink it first
+                return (false, readAXWindowRect(winElem).map {
+                    DockLayoutMath.quartzRectToAppKit(CGRect(origin: $0.pos, size: $0.size), primaryScreenHeight: primaryHeight)
+                })
+            }
+        }
+        if needsMove {
+            if let axPos = AXValueCreate(.cgPoint, &qPos) {
+                _ = AXUIElementSetAttributeValue(winElem, kAXPositionAttribute as CFString, axPos)
+            }
+        }
+        if needsShrink && needsMove {
+            if let axSize = AXValueCreate(.cgSize, &qSize) {
+                _ = AXUIElementSetAttributeValue(winElem, kAXSizeAttribute as CFString, axSize)
+            }
+        }
+
+        // Brief settle on background axQueue so async Chromium/WindowServer layout commits before verification
+        Thread.sleep(forTimeInterval: 0.04)
+
+        guard let after = readAXWindowRect(winElem) else {
+            return (false, nil)
+        }
+        let afterAppKit = DockLayoutMath.quartzRectToAppKit(
+            CGRect(origin: after.pos, size: after.size),
+            primaryScreenHeight: primaryHeight
+        )
+        let ok = DockWindowSpaceMath.didWindowSettleSafely(
+            after: afterAppKit,
+            target: clampedAppKit,
+            screenFrame: screenFrame,
+            edge: edge,
+            visibleFrame: visibleFrame
+        )
+        return (ok, afterAppKit)
+    }
+
+    private static func rollbackAXWindowFrame(winElem: AXUIElement, originalPos: CGPoint, originalSize: CGSize) {
+        var pos = originalPos
+        var size = originalSize
+        if let axPos = AXValueCreate(.cgPoint, &pos) {
+            _ = AXUIElementSetAttributeValue(winElem, kAXPositionAttribute as CFString, axPos)
+        }
+        if let axSize = AXValueCreate(.cgSize, &size) {
+            _ = AXUIElementSetAttributeValue(winElem, kAXSizeAttribute as CFString, axSize)
+        }
+    }
+
     func adjustFrontmostWindowIfNeeded(
         screens: [NSScreen],
-        eligibleDockThicknessByScreenFrame: [(frame: NSRect, thickness: CGFloat)],
-        edge: DockScreenEdge,
+        eligibleSpecs: [ScreenReservationSpec],
         bottomMargin: CGFloat
     ) {
         guard !DockSettings.effectiveIsSandboxed,
@@ -355,18 +509,43 @@ final class DockWindowSpaceReserver {
               DockSettings.shared.visibilityMode == .alwaysVisible,
               DockSettings.shared.reserveDockSpaceForWindows,
               LiveAppMenuIntrospector.isAccessibilityTrusted,
-              !eligibleDockThicknessByScreenFrame.isEmpty,
+              NSEvent.pressedMouseButtons == 0,
+              !eligibleSpecs.isEmpty,
               let frontApp = NSWorkspace.shared.frontmostApplication,
               frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
             return
         }
 
+        // Coalesce queued AX checks so a slow app never stacks redundant reservation closures
+        stateLock.lock()
+        if isJobInFlight {
+            stateLock.unlock()
+            return
+        }
+        isJobInFlight = true
+        let capturedGeneration = configGeneration
+        stateLock.unlock()
+
         let pid = frontApp.processIdentifier
-        let primaryHeight = screens.first?.frame.height ?? NSScreen.main?.frame.height ?? 1080.0
-        let screenSpecs = eligibleDockThicknessByScreenFrame
+        let primaryHeight = screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? screens.first?.frame.height
+            ?? 1080.0
+        let voiceOverEnabled = NSWorkspace.shared.isVoiceOverEnabled
+        let screenSpecs = eligibleSpecs
 
         LiveAppMenuIntrospector.axQueue.async { [weak self] in
             guard let self = self else { return }
+            defer {
+                self.stateLock.lock()
+                self.isJobInFlight = false
+                self.stateLock.unlock()
+            }
+
+            guard self.currentGeneration() == capturedGeneration,
+                  !Self.isAnyMouseButtonDown() else {
+                return
+            }
+
             let appElem = AXUIElementCreateApplication(pid)
             LiveAppMenuIntrospector.applyTimeout(appElem, seconds: 0.25)
 
@@ -380,41 +559,44 @@ final class DockWindowSpaceReserver {
             // Skip native macOS fullscreen spaces
             var fsRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(winElem, "AXFullScreen" as CFString, &fsRef) == .success,
-               let isFS = fsRef as? Bool, isFS {
+               ((fsRef as? NSNumber)?.boolValue == true) {
                 return
             }
 
-            // Only resize standard application windows
+            // Strictly require a readable AXStandardWindow subrole so sheets/dialogs/popovers are never touched
             var subroleRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(winElem, kAXSubroleAttribute as CFString, &subroleRef) == .success,
-               let subrole = subroleRef as? String,
-               subrole != (kAXStandardWindowSubrole as String) {
+            guard AXUIElementCopyAttributeValue(winElem, kAXSubroleAttribute as CFString, &subroleRef) == .success,
+                  let subrole = subroleRef as? String,
+                  subrole == (kAXStandardWindowSubrole as String) else {
                 return
             }
 
-            var posRef: CFTypeRef?
-            var sizeRef: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(winElem, kAXPositionAttribute as CFString, &posRef) == .success,
-                  AXUIElementCopyAttributeValue(winElem, kAXSizeAttribute as CFString, &sizeRef) == .success,
-                  let posVal = posRef, CFGetTypeID(posVal) == AXValueGetTypeID(),
-                  let sizeVal = sizeRef, CFGetTypeID(sizeVal) == AXValueGetTypeID() else {
-                return
-            }
-
-            var cgPos = CGPoint.zero
-            var cgSize = CGSize.zero
-            guard AXValueGetValue(unsafeBitCast(posVal, to: AXValue.self), .cgPoint, &cgPos),
-                  AXValueGetValue(unsafeBitCast(sizeVal, to: AXValue.self), .cgSize, &cgSize) else {
-                return
-            }
-
-            let quartzRect = CGRect(origin: cgPos, size: cgSize)
+            guard let current = Self.readAXWindowRect(winElem) else { return }
+            let quartzRect = CGRect(origin: current.pos, size: current.size)
             let appKitRect = DockLayoutMath.quartzRectToAppKit(quartzRect, primaryScreenHeight: primaryHeight)
 
+            let now = CFAbsoluteTimeGetCurrent()
+            let winHash = CFHash(winElem)
+
             for spec in screenSpecs {
+                let edge = spec.edge
+                let preKey = Self.windowKey(pid: pid, winHash: winHash, rect: appKitRect, edge: edge)
+                if let failedAt = self.failedAttemptsByKey[preKey], (now - failedAt) < 15.0 {
+                    continue
+                }
+
+                // Detect async snapback: if the exact same window & pre-rect reappeared within 5 s of a prior write, back off cleanly
+                if let prevSuccess = self.lastSuccessByWinHash[winHash],
+                   prevSuccess.preKey == preKey,
+                   (now - prevSuccess.at) < 5.0 {
+                    self.recordBackoff(keys: [preKey], now: now)
+                    return
+                }
+
                 guard let clamped = DockWindowSpaceMath.clampedWindowRect(
                     windowAppKitRect: appKitRect,
                     screenFrame: spec.frame,
+                    visibleFrame: spec.visibleFrame,
                     dockThickness: spec.thickness,
                     edge: edge,
                     margin: bottomMargin
@@ -422,29 +604,132 @@ final class DockWindowSpaceReserver {
                     continue
                 }
 
-                let sig = "\(pid)|\(Int(clamped.origin.x))|\(Int(clamped.origin.y))|\(Int(clamped.width))|\(Int(clamped.height))"
-                let now = CFAbsoluteTimeGetCurrent()
+                let sig = Self.windowKey(pid: pid, winHash: winHash, rect: clamped, edge: edge)
                 if sig == self.lastAdjustmentSignature && (now - self.lastAdjustmentTime) < 0.8 {
                     return
                 }
+
+                // Re-verify gesture & configuration state right before mutating window geometry
+                guard self.currentGeneration() == capturedGeneration,
+                      !Self.isAnyMouseButtonDown() else {
+                    return
+                }
+
                 self.lastAdjustmentSignature = sig
                 self.lastAdjustmentTime = now
 
-                // Convert adjusted AppKit rect back to Quartz top-left coordinates
-                var newQuartzPos = CGPoint(
+                let newQuartzPos = CGPoint(
                     x: clamped.origin.x,
                     y: primaryHeight - clamped.maxY
                 )
-                var newQuartzSize = CGSize(width: clamped.width, height: clamped.height)
+                let newQuartzSize = CGSize(width: clamped.width, height: clamped.height)
+                let needsShrink = (clamped.width < appKitRect.width - 0.5) || (clamped.height < appKitRect.height - 0.5)
+                let needsMove = abs(newQuartzPos.x - current.pos.x) >= 0.5 || abs(newQuartzPos.y - current.pos.y) >= 0.5
 
-                if let axPos = AXValueCreate(.cgPoint, &newQuartzPos) {
-                    _ = AXUIElementSetAttributeValue(winElem, kAXPositionAttribute as CFString, axPos)
+                // Phase 1: Standard Size -> Position -> Size WITHOUT touching AXEnhancedUserInterface
+                var outcome = Self.writeAXWindowFrame(
+                    winElem: winElem,
+                    targetPos: newQuartzPos,
+                    targetSize: newQuartzSize,
+                    needsShrink: needsShrink,
+                    needsMove: needsMove,
+                    primaryHeight: primaryHeight,
+                    clampedAppKit: clamped,
+                    screenFrame: spec.frame,
+                    visibleFrame: spec.visibleFrame,
+                    edge: edge
+                )
+
+                #if !APP_STORE
+                // Phase 2 (Direct/Homebrew fallback only): If a Chromium/Electron app rejected AXPosition because
+                // AXEnhancedUserInterface is active (and VoiceOver is NOT enabled), temporarily disable it, retry once,
+                // and reliably restore it before leaving. Re-verify cancellation & mouse drag before mutating again.
+                if !outcome.settled && needsMove && !voiceOverEnabled
+                    && self.currentGeneration() == capturedGeneration
+                    && !Self.isAnyMouseButtonDown() {
+                    let enhancedAttr = "AXEnhancedUserInterface" as CFString
+                    var enhancedUIRef: CFTypeRef?
+                    let hadEnhancedUI = (AXUIElementCopyAttributeValue(appElem, enhancedAttr, &enhancedUIRef) == .success)
+                        && ((enhancedUIRef as? NSNumber)?.boolValue == true)
+                    if hadEnhancedUI && AXUIElementSetAttributeValue(appElem, enhancedAttr, kCFBooleanFalse) == .success {
+                        if self.currentGeneration() == capturedGeneration && !Self.isAnyMouseButtonDown() {
+                            outcome = Self.writeAXWindowFrame(
+                                winElem: winElem,
+                                targetPos: newQuartzPos,
+                                targetSize: newQuartzSize,
+                                needsShrink: needsShrink,
+                                needsMove: needsMove,
+                                primaryHeight: primaryHeight,
+                                clampedAppKit: clamped,
+                                screenFrame: spec.frame,
+                                visibleFrame: spec.visibleFrame,
+                                edge: edge
+                            )
+                        }
+                        LiveAppMenuIntrospector.applyTimeout(appElem, seconds: 0.5)
+                        if AXUIElementSetAttributeValue(appElem, enhancedAttr, kCFBooleanTrue) != .success {
+                            _ = AXUIElementSetAttributeValue(appElem, enhancedAttr, kCFBooleanTrue)
+                        }
+                        LiveAppMenuIntrospector.applyTimeout(appElem, seconds: 0.25)
+                    }
                 }
-                if let axSize = AXValueCreate(.cgSize, &newQuartzSize) {
-                    _ = AXUIElementSetAttributeValue(winElem, kAXSizeAttribute as CFString, axSize)
+                #endif
+
+                if outcome.settled {
+                    if self.lastSuccessByWinHash.count > 32 {
+                        self.lastSuccessByWinHash = self.lastSuccessByWinHash.filter { (now - $0.value.at) < 10.0 }
+                    }
+                    self.lastSuccessByWinHash[winHash] = (preKey: preKey, at: now)
+                } else {
+                    // Only roll back if the user has not begun dragging/changing settings and the window still reflects our write
+                    if self.currentGeneration() == capturedGeneration,
+                       !Self.isAnyMouseButtonDown(),
+                       let liveNow = Self.readAXWindowRect(winElem) {
+                        let liveAppKit = DockLayoutMath.quartzRectToAppKit(
+                            CGRect(origin: liveNow.pos, size: liveNow.size),
+                            primaryScreenHeight: primaryHeight
+                        )
+                        let changedFromOriginal = abs(liveNow.pos.x - current.pos.x) >= 1.0
+                            || abs(liveNow.pos.y - current.pos.y) >= 1.0
+                            || abs(liveNow.size.width - current.size.width) >= 1.0
+                            || abs(liveNow.size.height - current.size.height) >= 1.0
+                        let matchesOurWrite: Bool
+                        if let afterAK = outcome.afterAppKit {
+                            matchesOurWrite = abs(liveAppKit.origin.x - afterAK.origin.x) < 4.0
+                                && abs(liveAppKit.origin.y - afterAK.origin.y) < 4.0
+                                && abs(liveAppKit.width - afterAK.width) < 4.0
+                                && abs(liveAppKit.height - afterAK.height) < 4.0
+                        } else {
+                            matchesOurWrite = false
+                        }
+                        if changedFromOriginal && matchesOurWrite {
+                            Self.rollbackAXWindowFrame(winElem: winElem, originalPos: current.pos, originalSize: current.size)
+                        }
+                    }
+                    var backoffKeys = [preKey]
+                    if let afterAppKit = outcome.afterAppKit {
+                        backoffKeys.append(Self.windowKey(pid: pid, winHash: winHash, rect: afterAppKit, edge: edge))
+                    }
+                    if let rolledBack = Self.readAXWindowRect(winElem) {
+                        let rbAppKit = DockLayoutMath.quartzRectToAppKit(
+                            CGRect(origin: rolledBack.pos, size: rolledBack.size),
+                            primaryScreenHeight: primaryHeight
+                        )
+                        backoffKeys.append(Self.windowKey(pid: pid, winHash: winHash, rect: rbAppKit, edge: edge))
+                    }
+                    self.recordBackoff(keys: backoffKeys, now: now)
                 }
                 return
             }
+        }
+    }
+
+    private func recordBackoff(keys: [String], now: CFAbsoluteTime) {
+        if failedAttemptsByKey.count > 32 {
+            failedAttemptsByKey = failedAttemptsByKey.filter { (now - $0.value) < 15.0 }
+        }
+        for k in keys {
+            failedAttemptsByKey[k] = now
         }
     }
 }
@@ -1346,30 +1631,55 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         fullScreenCheckbox.title = L10n.keepOverFullScreen
         fullScreenCheckbox.state = s.showOverFullScreen ? .on : .off
 
-        // Displays list (deterministic top-down frame layout)
+        // Displays list (deterministic top-down frame layout with per-display Dock position selector)
         displaysContainerView.subviews.forEach { $0.removeFromSuperview() }
         let screens = NSScreen.screens
-        let rowHeight: CGFloat = 24
+        let rowHeight: CGFloat = 28
+        let containerW = displaysContainerView.frame.width
+        let posPopupW: CGFloat = 132
+        let cbWidth = max(180, containerW - posPopupW - 10)
+        let perScreenChoices: [(title: String, raw: String)] = [
+            (L10n.positionFollowGlobal, ""),
+            (L10n.positionBottom, DockScreenEdge.bottom.rawValue),
+            (L10n.positionLeft, DockScreenEdge.left.rawValue),
+            (L10n.positionRight, DockScreenEdge.right.rawValue)
+        ]
+
         for (idx, screen) in screens.enumerated() {
+            let rowY = CGFloat(idx) * rowHeight
             let w = Int(screen.frame.width)
             let h = Int(screen.frame.height)
             let pTag = s.isPrimaryDisplay(screen) ? " (\(L10n.primaryBadge))" : ""
+            let isEnabled = s.isScreenEnabled(screen)
             let cb = NSButton(
                 checkboxWithTitle: "\(idx + 1). \(screen.localizedName) — \(w)×\(h)\(pTag)",
                 target: self,
                 action: #selector(onScreenCheckboxToggled(_:))
             )
             cb.tag = idx
-            cb.state = s.isScreenEnabled(screen) ? .on : .off
-            cb.frame = NSRect(
-                x: 0,
-                y: CGFloat(idx) * rowHeight,
-                width: displaysContainerView.frame.width,
-                height: 20
-            )
+            cb.state = isEnabled ? .on : .off
+            cb.lineBreakMode = .byTruncatingMiddle
+            cb.frame = NSRect(x: 0, y: rowY + 4, width: cbWidth, height: 20)
             displaysContainerView.addSubview(cb)
+
+            let posPop = NSPopUpButton(frame: NSRect(x: containerW - posPopupW, y: rowY + 3, width: posPopupW, height: 22), pullsDown: false)
+            posPop.controlSize = .small
+            posPop.font = NSFont.systemFont(ofSize: 11.5)
+            posPop.tag = idx
+            posPop.target = self
+            posPop.action = #selector(onPerScreenPositionChanged(_:))
+            posPop.isEnabled = isEnabled
+            let currentOverrideRaw = s.dockPositionOverride(for: screen, among: screens)?.rawValue ?? ""
+            for (cIdx, choice) in perScreenChoices.enumerated() {
+                posPop.addItem(withTitle: choice.title)
+                posPop.item(at: cIdx)?.representedObject = choice.raw
+                if choice.raw == currentOverrideRaw {
+                    posPop.selectItem(at: cIdx)
+                }
+            }
+            displaysContainerView.addSubview(posPop)
         }
-        let rowsTotalH = max(24, CGFloat(screens.count) * rowHeight)
+        let rowsTotalH = max(28, CGFloat(screens.count) * rowHeight)
         displaysContainerView.frame.size.height = rowsTotalH
         let newDispCardH = 36 + rowsTotalH + 10
         displaysCardView.frame.size.height = newDispCardH
@@ -1511,6 +1821,14 @@ final class PreferencesWindowController: NSObject, NSWindowDelegate {
         guard sender.tag >= 0, sender.tag < screens.count else { return }
         DockSettings.shared.toggleScreen(screens[sender.tag])
         reloadControlStates()
+    }
+
+    @objc private func onPerScreenPositionChanged(_ sender: NSPopUpButton) {
+        let screens = NSScreen.screens
+        guard sender.tag >= 0, sender.tag < screens.count else { return }
+        let raw = (sender.selectedItem?.representedObject as? String) ?? ""
+        let edge = raw.isEmpty ? nil : DockScreenEdge(rawValue: raw)
+        DockSettings.shared.setDockPositionOverride(edge, for: screens[sender.tag], among: screens)
     }
 
     @objc private func onSkipPrimaryToggled(_ sender: NSButton) {

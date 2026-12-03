@@ -397,7 +397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stackStyleParent.submenu = stackStyleSubmenu
         menu.addItem(stackStyleParent)
 
-        // Displays Submenu
+        // Displays Submenu (each display can be toggled and given its own Bottom/Left/Right Dock edge)
         let screensSubmenu = NSMenu()
         let screens = NSScreen.screens
         let allFrames = screens.map { $0.frame }
@@ -415,11 +415,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else {
                 suffix = primaryTag.isEmpty ? " — \(w)×\(h)" : " — \(w)×\(h) (\(L10n.primaryBadge))"
             }
-            let title = "\(idx + 1). \(screen.localizedName)\(suffix)"
-            let sItem = NSMenuItem(title: title, action: #selector(toggleScreenEnabled(_:)), keyEquivalent: "")
-            sItem.target = self
-            sItem.representedObject = screen
+            let overrideEdge = settings.dockPositionOverride(for: screen, among: screens)
+            let edgeBadge = overrideEdge.map { " [\(L10n.localizedEdgeName($0))]" } ?? ""
+            let title = "\(idx + 1). \(screen.localizedName)\(suffix)\(edgeBadge)"
+            let sItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             sItem.state = settings.isScreenEnabled(screen) ? .on : .off
+
+            let perScreenSub = NSMenu()
+            perScreenSub.autoenablesItems = false
+            let enableItem = NSMenuItem(title: L10n.showDockOnDisplay, action: #selector(toggleScreenEnabled(_:)), keyEquivalent: "")
+            enableItem.target = self
+            enableItem.representedObject = screen
+            enableItem.state = settings.isScreenEnabled(screen) ? .on : .off
+            perScreenSub.addItem(enableItem)
+            perScreenSub.addItem(.separator())
+
+            let edgeChoices: [(String, DockScreenEdge?)] = [
+                (L10n.positionFollowGlobal, nil),
+                (L10n.positionBottom, .bottom),
+                (L10n.positionLeft, .left),
+                (L10n.positionRight, .right)
+            ]
+            for (choiceTitle, choiceEdge) in edgeChoices {
+                let eItem = NSMenuItem(title: choiceTitle, action: #selector(selectPerScreenDockPosition(_:)), keyEquivalent: "")
+                eItem.target = self
+                eItem.representedObject = PerScreenEdgeSelection(screen: screen, edge: choiceEdge)
+                eItem.state = (overrideEdge == choiceEdge) ? .on : .off
+                eItem.isEnabled = settings.isScreenEnabled(screen)
+                perScreenSub.addItem(eItem)
+            }
+            sItem.submenu = perScreenSub
             screensSubmenu.addItem(sItem)
         }
         let screensParent = NSMenuItem(title: L10n.activeScreensMenu(screens.count), action: nil, keyEquivalent: "")
@@ -608,6 +633,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let raw = sender.representedObject as? String,
            let pos = DockPositionPreference(rawValue: raw) {
             DockSettings.shared.dockPosition = pos
+        }
+    }
+
+    private final class PerScreenEdgeSelection: NSObject {
+        let screen: NSScreen
+        let edge: DockScreenEdge?
+
+        init(screen: NSScreen, edge: DockScreenEdge?) {
+            self.screen = screen
+            self.edge = edge
+        }
+    }
+
+    @objc private func selectPerScreenDockPosition(_ sender: NSMenuItem) {
+        if let sel = sender.representedObject as? PerScreenEdgeSelection {
+            DockSettings.shared.setDockPositionOverride(sel.edge, for: sel.screen)
         }
     }
 

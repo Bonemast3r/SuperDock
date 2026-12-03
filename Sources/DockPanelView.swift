@@ -103,11 +103,12 @@ final class EdgeHintPanel: NSPanel {
         collectionBehavior = behavior
     }
 
-    func updatePosition(on screen: NSScreen, edge: DockScreenEdge = DockSettings.shared.effectiveDockEdge()) {
+    func updatePosition(on screen: NSScreen, edge: DockScreenEdge? = nil) {
         applyCollectionBehavior()
+        let resolvedEdge = edge ?? DockSettings.shared.effectiveDockEdge(for: screen)
         let target: NSRect
         let outerFrame: NSRect
-        switch edge {
+        switch resolvedEdge {
         case .bottom:
             target = NSRect(
                 x: round(screen.frame.midX - Self.longSpan / 2),
@@ -296,6 +297,10 @@ final class DockTileView: NSView {
         imageView.image = item.icon
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.wantsLayer = true
+        imageView.isEditable = false
+        // Critical on macOS: NSImageView registers NSFilenamesPboardType by default with isEditable=false,
+        // which causes CoreDrag to hit-test imageView first and reject Finder file drags with NSDragOperationNone.
+        imageView.unregisterDraggedTypes()
         imageView.setAccessibilityElement(false)
         imageView.frame = NSRect(x: tilePadX, y: 9, width: iconSize, height: iconSize)
         addSubview(imageView)
@@ -310,7 +315,15 @@ final class DockTileView: NSView {
         setAccessibilityRole(.button)
         updateAccessibilityAttributes()
 
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes([
+            .fileURL,
+            NSPasteboard.PasteboardType("NSFilenamesPboardType")
+        ])
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let localPoint = superview != nil ? convert(point, from: superview) : point
+        return bounds.contains(localPoint) ? self : nil
     }
 
     required init?(coder: NSCoder) {
@@ -834,24 +847,65 @@ final class DockTileView: NSView {
 
     // MARK: - Drag & Drop Support
 
+    private func setDragTargetHighlight(_ active: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if active {
+            imageView.layer?.cornerRadius = max(6, imageView.bounds.width * 0.18)
+            imageView.layer?.borderWidth = 2.0
+            imageView.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor
+        } else {
+            imageView.layer?.borderWidth = 0.0
+            imageView.layer?.borderColor = nil
+        }
+        CATransaction.commit()
+    }
+
+    static func extractDraggedFileURLs(from pasteboard: NSPasteboard) -> [URL] {
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            return urls
+        }
+        let legacyType = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+        if let paths = pasteboard.propertyList(forType: legacyType) as? [String], !paths.isEmpty {
+            return paths.map { URL(fileURLWithPath: $0) }
+        }
+        return []
+    }
+
+    override func wantsPeriodicDraggingUpdates() -> Bool {
+        false
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        true
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         let mask = sender.draggingSourceOperationMask
+        let barPanel = window as? DockBarPanel
         switch item.kind {
         case .application:
             guard !mask.isEmpty else { return [] }
-            (window as? DockBarPanel)?.handlePointerInWindow(sender.draggingLocation)
+            setDragTargetHighlight(true)
+            barPanel?.beginDragDestination(at: sender.draggingLocation)
             return .generic
         case .trash:
             guard !DockSettings.effectiveIsSandboxed, !mask.isEmpty else { return [] }
-            (window as? DockBarPanel)?.handlePointerInWindow(sender.draggingLocation)
+            setDragTargetHighlight(true)
+            barPanel?.beginDragDestination(at: sender.draggingLocation)
+            if mask.contains(.move) { return .move }
+            if mask.contains(.delete) { return .delete }
             return .generic
         case .directoryOrFile(_, let isDir, _) where isDir:
             guard !DockSettings.effectiveIsSandboxed else { return [] }
             if mask.contains(.move) {
-                (window as? DockBarPanel)?.handlePointerInWindow(sender.draggingLocation)
+                setDragTargetHighlight(true)
+                barPanel?.beginDragDestination(at: sender.draggingLocation)
                 return .move
             } else if mask.contains(.copy) {
-                (window as? DockBarPanel)?.handlePointerInWindow(sender.draggingLocation)
+                setDragTargetHighlight(true)
+                barPanel?.beginDragDestination(at: sender.draggingLocation)
                 return .copy
             }
             return []
@@ -861,22 +915,33 @@ final class DockTileView: NSView {
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        (window as? DockBarPanel)?.handlePointerInWindow(sender.draggingLocation)
-        return draggingEntered(sender)
+        let op = draggingEntered(sender)
+        if !op.isEmpty {
+            (window as? DockBarPanel)?.handlePointerInWindow(sender.draggingLocation)
+        }
+        return op
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
-        if let barPanel = window as? DockBarPanel {
-            let winPt = barPanel.convertPoint(fromScreen: NSEvent.mouseLocation)
-            barPanel.handlePointerInWindow(winPt)
-        }
+        setDragTargetHighlight(false)
+        (window as? DockBarPanel)?.endDragDestinationAndResync()
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        setDragTargetHighlight(false)
+        (window as? DockBarPanel)?.endDragDestinationAndResync()
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        (window as? DockBarPanel)?.handlePointerExitedBar()
+        let barPanel = window as? DockBarPanel
+        setDragTargetHighlight(false)
+        barPanel?.resetHoverAfterDrag()
+        defer {
+            barPanel?.endDragDestinationAndResync()
+        }
         let mask = sender.draggingSourceOperationMask
-        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-              !urls.isEmpty else {
+        let urls = Self.extractDraggedFileURLs(from: sender.draggingPasteboard)
+        guard !urls.isEmpty else {
             return false
         }
 
@@ -1242,6 +1307,111 @@ enum DockLayoutMath {
         return false
     }
 
+    /// Computes the Dock panel's AppKit screen frame for a given headroom pair (`idle`: 3/4 pt tight to the glass capsule;
+    /// `expanded`: 40/58 pt while hover magnification wave is active). Because the visible capsule anchor is invariant
+    /// across tight and expanded frames on all 3 edges, toggling expansion causes 0.0 pt visual jump while keeping
+    /// the idle window 100% clear of adjacent window Close buttons and 100% open to native Finder drag-and-drop.
+    static func panelWindowFrame(
+        screenFrame: NSRect,
+        barSize: NSSize,
+        edge: DockScreenEdge,
+        margin: CGFloat,
+        topHeadroom: CGFloat,
+        sideHeadroom: CGFloat
+    ) -> NSRect {
+        let crossThickness = barSize.height + topHeadroom
+        switch edge {
+        case .bottom:
+            let winWidth = min(screenFrame.width, barSize.width + sideHeadroom * 2)
+            let winHeight = margin + crossThickness
+            return NSRect(
+                x: round(screenFrame.midX - winWidth / 2.0),
+                y: round(screenFrame.minY),
+                width: winWidth,
+                height: winHeight
+            )
+        case .left:
+            let winWidth = margin + crossThickness
+            let winHeight = min(screenFrame.height, barSize.width + sideHeadroom * 2)
+            return NSRect(
+                x: round(screenFrame.minX),
+                y: round(screenFrame.midY - winHeight / 2.0),
+                width: winWidth,
+                height: winHeight
+            )
+        case .right:
+            let winWidth = margin + crossThickness
+            let winHeight = min(screenFrame.height, barSize.width + sideHeadroom * 2)
+            return NSRect(
+                x: round(screenFrame.maxX - winWidth),
+                y: round(screenFrame.midY - winHeight / 2.0),
+                width: winWidth,
+                height: winHeight
+            )
+        }
+    }
+
+    /// Maps a point in the physical bezel margin strip (between the monitor edge and `barFrame`) straight onto
+    /// the bar's cross-axis centerline so Fitts's Law screen-edge clicks activate the exact icon at that slot.
+    /// Returns `pointInSliding` unchanged when already inside `barFrame`, and `nil` outside both (including all
+    /// desktop-facing transparent headroom).
+    static func mappedHitPointForBezel(
+        pointInSliding: NSPoint,
+        barFrame: NSRect,
+        edge: DockScreenEdge,
+        edgeMargin: CGFloat
+    ) -> NSPoint? {
+        guard barFrame.width > 0, barFrame.height > 0 else { return nil }
+        if barFrame.contains(pointInSliding) {
+            return pointInSliding
+        }
+        let bezelPad = max(0, edgeMargin) + 1.0
+        switch edge {
+        case .bottom:
+            let bezelRect = NSRect(x: barFrame.minX, y: barFrame.minY - bezelPad, width: barFrame.width, height: bezelPad + 1.0)
+            if bezelRect.contains(pointInSliding) {
+                return NSPoint(x: pointInSliding.x, y: barFrame.midY)
+            }
+        case .left:
+            let bezelRect = NSRect(x: barFrame.minX - bezelPad, y: barFrame.minY, width: bezelPad + 1.0, height: barFrame.height)
+            if bezelRect.contains(pointInSliding) {
+                return NSPoint(x: barFrame.midX, y: pointInSliding.y)
+            }
+        case .right:
+            let bezelRect = NSRect(x: barFrame.maxX - 1.0, y: barFrame.minY, width: bezelPad + 1.0, height: barFrame.height)
+            if bezelRect.contains(pointInSliding) {
+                return NSPoint(x: barFrame.midX, y: pointInSliding.y)
+            }
+        }
+        return nil
+    }
+
+    /// Returns true when `pointInSliding` hits the visible Dock glass capsule (including the narrow bezel gap
+    /// toward the physical screen edge for Fitts's Law edge clicking) or, while hover magnification is active,
+    /// an actively magnified icon tile. Transparent headroom (`topHeadroom` / `maxWaveSideHeadroom`) on the
+    /// desktop-facing side and ends never intercepts input so adjacent window controls (e.g. red Close traffic
+    /// light beside a Left-edge Dock) remain 100% clickable.
+    static func isPointInsideInteractiveDock(
+        pointInSliding: NSPoint,
+        barFrame: NSRect,
+        magnifiedIconFrames: [NSRect],
+        edge: DockScreenEdge,
+        edgeMargin: CGFloat,
+        isWaveActive: Bool
+    ) -> Bool {
+        if mappedHitPointForBezel(pointInSliding: pointInSliding, barFrame: barFrame, edge: edge, edgeMargin: edgeMargin) != nil {
+            return true
+        }
+        if isWaveActive {
+            for iconFrame in magnifiedIconFrames {
+                if iconFrame.contains(pointInSliding) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     struct WaveSlotInput: Equatable {
         enum Kind: Equatable {
             case tile
@@ -1584,7 +1754,8 @@ final class ClippedPassthroughRootView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let sliding = slidingContainer else { return nil }
-        let ptInSliding = convert(point, to: sliding)
+        let localPoint = superview != nil ? convert(point, from: superview) : point
+        let ptInSliding = convert(localPoint, to: sliding)
 
         if let container = tilesContainerView {
             let ptInTiles = sliding.convert(ptInSliding, to: container)
@@ -1594,8 +1765,25 @@ final class ClippedPassthroughRootView: NSView {
                 }
             }
         }
-        if let bg = barBackgroundView, bg.frame.contains(ptInSliding) {
-            return bg
+        if let bg = barBackgroundView {
+            let edge = (window as? DockBarPanel)?.currentEdge ?? DockSettings.shared.effectiveDockEdge()
+            let margin = DockSettings.shared.bottomMargin
+            if let mapped = DockLayoutMath.mappedHitPointForBezel(
+                pointInSliding: ptInSliding,
+                barFrame: bg.frame,
+                edge: edge,
+                edgeMargin: margin
+            ) {
+                if mapped != ptInSliding, let container = tilesContainerView {
+                    let mappedInTiles = sliding.convert(mapped, to: container)
+                    for sub in container.subviews {
+                        if sub is DockTileView, sub.frame.contains(mappedInTiles) {
+                            return sub
+                        }
+                    }
+                }
+                return bg
+            }
         }
         return nil
     }
@@ -1608,9 +1796,23 @@ final class DockBarPanel: NSPanel {
         case spacer
     }
 
-    var isContextMenuOpen = false
-    var isFolderStackOpen = false
+    var isContextMenuOpen = false {
+        didSet {
+            if oldValue != isContextMenuOpen {
+                syncMousePassthrough(at: NSEvent.mouseLocation)
+            }
+        }
+    }
+    var isFolderStackOpen = false {
+        didSet {
+            if oldValue != isFolderStackOpen {
+                syncMousePassthrough(at: NSEvent.mouseLocation)
+            }
+        }
+    }
     var hasActivePopup: Bool { isContextMenuOpen || isFolderStackOpen }
+    private var isDragDestinationActive = false
+    private var isPointerHoveringBar = false
     private(set) weak var assignedScreen: NSScreen?
     private(set) var isRevealed = false
     private var animationToken: Int = 0
@@ -1634,6 +1836,13 @@ final class DockBarPanel: NSPanel {
 
     private let maxWaveSideHeadroom: CGFloat = 58
     private let topHeadroom: CGFloat = 40
+    private let idleSideHeadroom: CGFloat = 4
+    private let idleTopHeadroom: CGFloat = 3
+
+    private(set) var isWindowExpandedForWave: Bool = false
+    private var activeSideHeadroom: CGFloat { isWindowExpandedForWave ? maxWaveSideHeadroom : idleSideHeadroom }
+    private var activeTopHeadroom: CGFloat { isWindowExpandedForWave ? topHeadroom : idleTopHeadroom }
+    var needsActiveHoverTracking: Bool { isWindowExpandedForWave || isPointerHoveringBar }
 
     private let slidingContainer = NSView()
     private let shadowCarrier = NSView()
@@ -1648,7 +1857,7 @@ final class DockBarPanel: NSPanel {
     private(set) var currentBarSize: NSSize = NSSize(width: 400, height: 52)
     private(set) var currentEdge: DockScreenEdge = .bottom
     private var lastRenderedEdge: DockScreenEdge = .bottom
-    var currentBarRightEdgeX: CGFloat { currentBarSize.height + topHeadroom }
+    var currentBarRightEdgeX: CGFloat { currentBarSize.height + activeTopHeadroom }
 
     private var waveEnvelope: CGFloat = 0.0
     private var targetWaveEnvelope: CGFloat = 0.0
@@ -1672,6 +1881,7 @@ final class DockBarPanel: NSPanel {
         hasShadow = false // Sombra gestionada por CALayer dentro de slidingContainer para recortar limpio en monitores apilados
         hidesOnDeactivate = false
         isMovable = false
+        ignoresMouseEvents = true
         acceptsMouseMovedEvents = true
         level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)))
         applyCollectionBehavior()
@@ -1693,9 +1903,9 @@ final class DockBarPanel: NSPanel {
         shadowCarrier.layer?.cornerRadius = 17
         shadowCarrier.layer?.cornerCurve = .continuous
         shadowCarrier.layer?.shadowColor = NSColor.black.cgColor
-        shadowCarrier.layer?.shadowOpacity = 0.24
-        shadowCarrier.layer?.shadowRadius = 10
-        shadowCarrier.layer?.shadowOffset = CGSize(width: 0, height: -3)
+        shadowCarrier.layer?.shadowOpacity = 0.22
+        shadowCarrier.layer?.shadowRadius = 7
+        shadowCarrier.layer?.shadowOffset = CGSize(width: 0, height: -2.5)
         slidingContainer.addSubview(shadowCarrier)
 
         backgroundView.blendingMode = .behindWindow
@@ -1763,7 +1973,7 @@ final class DockBarPanel: NSPanel {
 
     func updateContentAndGeometry(items: [DockItem], on screen: NSScreen, forceLayout: Bool = false) {
         assignedScreen = screen
-        currentEdge = DockSettings.shared.effectiveDockEdge()
+        currentEdge = DockSettings.shared.effectiveDockEdge(for: screen)
         applyCollectionBehavior()
         applyThemeAppearance()
 
@@ -1772,8 +1982,22 @@ final class DockBarPanel: NSPanel {
         let effectiveSize = computeEffectiveIconSize(items: items, preferred: preferredSize, maxWidth: maxBarSpan)
         let signature = DockLayoutMath.structuralSignature(for: items)
 
+        let edgeChanged = (currentEdge != lastRenderedEdge)
+        if edgeChanged {
+            if isFolderStackOpen {
+                FolderStackController.shared.dismiss(animated: false)
+            }
+            HoverBubbleController.shared.hide()
+            isWindowExpandedForWave = false
+            waveEnvelope = 0.0
+            targetWaveEnvelope = 0.0
+            lastCursorXInContainer = nil
+            stopEnvelopeTimer()
+            removeActiveHoverMonitors()
+        }
+
         let needsStructuralRebuild = forceLayout
-            || currentEdge != lastRenderedEdge
+            || edgeChanged
             || signature != lastStructuralSignature
             || abs(effectiveSize - lastEffectiveIconSize) > 0.25
 
@@ -1794,6 +2018,7 @@ final class DockBarPanel: NSPanel {
         if isRevealed {
             slidingContainer.frame.origin = revealedSlidingOrigin()
             slidingContainer.alphaValue = 1.0
+            syncMousePassthrough(at: NSEvent.mouseLocation)
         }
     }
 
@@ -1836,86 +2061,216 @@ final class DockBarPanel: NSPanel {
         }
     }
 
-    // MARK: - 120 Hz Real-Time Cosine Magnification Wave
+    // MARK: - 120 Hz Real-Time Cosine Magnification Wave & Precise Click-Through
+
+    private func liveMagnifiedIconFramesInSliding() -> [NSRect] {
+        guard waveEnvelope > 0.01, DockSettings.shared.hoverMagnification else { return [] }
+        var rects: [NSRect] = []
+        rects.reserveCapacity(renderedElements.count)
+        for elem in renderedElements {
+            if case .tile(let tileView) = elem {
+                rects.append(tileView.liveIconFrameInSuperview)
+            }
+        }
+        return rects
+    }
 
     private func evaluatePointerInSliding(_ ptInSliding: NSPoint) -> (inside: Bool, cursorAlongAxis: CGFloat) {
+        let isWaveActive = waveEnvelope > 0.01 && DockSettings.shared.hoverMagnification
+        let inside = DockLayoutMath.isPointInsideInteractiveDock(
+            pointInSliding: ptInSliding,
+            barFrame: backgroundView.frame,
+            magnifiedIconFrames: isWaveActive ? liveMagnifiedIconFramesInSliding() : [],
+            edge: currentEdge,
+            edgeMargin: DockSettings.shared.bottomMargin,
+            isWaveActive: isWaveActive
+        )
         switch currentEdge {
         case .bottom:
-            let barMinX = backgroundView.frame.minX - 10
-            let barMaxX = backgroundView.frame.maxX + 10
-            let inside = ptInSliding.x >= barMinX
-                && ptInSliding.x <= barMaxX
-                && ptInSliding.y >= -6
-                && ptInSliding.y <= (currentBarSize.height + topHeadroom - 2)
             return (inside, ptInSliding.x)
-
-        case .left:
-            let barMinY = backgroundView.frame.minY - 10
-            let barMaxY = backgroundView.frame.maxY + 10
-            let inside = ptInSliding.y >= barMinY
-                && ptInSliding.y <= barMaxY
-                && ptInSliding.x >= -6
-                && ptInSliding.x <= (currentBarSize.height + topHeadroom - 2)
-            let containerSpan = max(slidingContainer.frame.height, currentBarSize.width)
-            return (inside, containerSpan - ptInSliding.y)
-
-        case .right:
-            let barMinY = backgroundView.frame.minY - 10
-            let barMaxY = backgroundView.frame.maxY + 10
-            let inside = ptInSliding.y >= barMinY
-                && ptInSliding.y <= barMaxY
-                && ptInSliding.x >= 2
-                && ptInSliding.x <= (currentBarSize.height + topHeadroom + 6)
+        case .left, .right:
             let containerSpan = max(slidingContainer.frame.height, currentBarSize.width)
             return (inside, containerSpan - ptInSliding.y)
         }
     }
 
-    func handlePointerInWindow(_ winPoint: NSPoint) {
-        guard isRevealed, !hasActivePopup else { return }
+    private func setWindowExpandedForWave(_ expanded: Bool) {
+        guard isWindowExpandedForWave != expanded else { return }
+        isWindowExpandedForWave = expanded
+        guard let screen = assignedScreen else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        positionWindowFrame(on: screen)
+        if isRevealed {
+            slidingContainer.frame.origin = revealedSlidingOrigin()
+        }
+        renderCurrentWaveFrame()
+        CATransaction.commit()
+        MultiScreenController.shared.refreshMouseMonitorState()
+    }
+
+    /// Keeps the idle Dock panel tightly sized to the visible glass capsule with `ignoresMouseEvents = false`
+    /// so Finder drag-and-drop (`CoreDrag`) to Trash/Downloads/Apps works natively on the first pixel while
+    /// adjacent window controls (e.g. red Close button) sit completely outside the panel window.
+    /// During the brief 90 ms wave settle while expanded, transparent headroom passes clicks through immediately.
+    func syncMousePassthrough(at screenPoint: NSPoint) {
+        guard isRevealed, isVisible else {
+            isDragDestinationActive = false
+            isPointerHoveringBar = false
+            if !ignoresMouseEvents { ignoresMouseEvents = true }
+            return
+        }
+        if isContextMenuOpen || isDragDestinationActive {
+            if ignoresMouseEvents { ignoresMouseEvents = false }
+            return
+        }
+        if FolderStackController.shared.isDraggingFile {
+            if isWindowExpandedForWave {
+                setWindowExpandedForWave(false)
+            }
+            if ignoresMouseEvents { ignoresMouseEvents = false }
+            return
+        }
+        if !isWindowExpandedForWave {
+            // Tight idle window: always accept native clicks & Finder drops; only track hover inside the capsule
+            if ignoresMouseEvents { ignoresMouseEvents = false }
+            if frame.contains(screenPoint) {
+                let winPt = convertPoint(fromScreen: screenPoint)
+                let ptInSliding = slidingContainer.convert(winPt, from: nil)
+                let eval = evaluatePointerInSliding(ptInSliding)
+                if eval.inside {
+                    if !hasActivePopup {
+                        handlePointerInWindow(winPt, preEvaluated: eval)
+                    }
+                } else if isPointerHoveringBar || targetWaveEnvelope > 0 {
+                    handlePointerExitedBar()
+                }
+            } else if isPointerHoveringBar || targetWaveEnvelope > 0 {
+                handlePointerExitedBar()
+            }
+            return
+        }
+
+        // Expanded for active magnification wave: exit and pass clicks through immediately when leaving capsule/icons
+        if !frame.contains(screenPoint) {
+            if isPointerHoveringBar || targetWaveEnvelope > 0 {
+                handlePointerExitedBar()
+            } else if !ignoresMouseEvents {
+                ignoresMouseEvents = true
+            }
+            return
+        }
+        let winPt = convertPoint(fromScreen: screenPoint)
+        let ptInSliding = slidingContainer.convert(winPt, from: nil)
+        let eval = evaluatePointerInSliding(ptInSliding)
+        if eval.inside {
+            if ignoresMouseEvents { ignoresMouseEvents = false }
+            if !hasActivePopup {
+                handlePointerInWindow(winPt, preEvaluated: eval)
+            }
+        } else {
+            if !ignoresMouseEvents { ignoresMouseEvents = true }
+            if isPointerHoveringBar || targetWaveEnvelope > 0 {
+                handlePointerExitedBar()
+            }
+        }
+    }
+
+    func beginDragDestination(at winPoint: NSPoint) {
+        isDragDestinationActive = true
+        if ignoresMouseEvents { ignoresMouseEvents = false }
+        // Do NOT resize/expand the NSPanel during a Finder CoreDrag session, which can bounce draggingExited.
         let ptInSliding = slidingContainer.convert(winPoint, from: nil)
         let eval = evaluatePointerInSliding(ptInSliding)
+        isPointerHoveringBar = true
+        lastCursorXInContainer = eval.cursorAlongAxis
+        targetWaveEnvelope = 0.0
+        waveEnvelope = 0.0
+        stopEnvelopeTimer()
+        renderCurrentWaveFrame()
+    }
 
-        guard eval.inside else {
+    func resetHoverAfterDrag() {
+        isPointerHoveringBar = false
+        targetWaveEnvelope = 0.0
+        waveEnvelope = 0.0
+        lastCursorXInContainer = nil
+        stopEnvelopeTimer()
+        HoverBubbleController.shared.hide()
+        setWindowExpandedForWave(false)
+        renderCurrentWaveFrame()
+    }
+
+    func endDragDestinationAndResync() {
+        isDragDestinationActive = false
+        if isRevealed && !isWindowExpandedForWave {
+            ignoresMouseEvents = false
+        }
+        syncMousePassthrough(at: NSEvent.mouseLocation)
+    }
+
+    func handlePointerInWindow(_ winPoint: NSPoint, preEvaluated: (inside: Bool, cursorAlongAxis: CGFloat)? = nil) {
+        guard isRevealed, !hasActivePopup else { return }
+        if isDragDestinationActive {
+            let ptInSliding = slidingContainer.convert(winPoint, from: nil)
+            let eval = evaluatePointerInSliding(ptInSliding)
+            isPointerHoveringBar = true
+            lastCursorXInContainer = eval.cursorAlongAxis
+            renderCurrentWaveFrame()
+            return
+        }
+
+        let initialEval: (inside: Bool, cursorAlongAxis: CGFloat)
+        if let pre = preEvaluated {
+            initialEval = pre
+        } else {
+            let ptInSliding = slidingContainer.convert(winPoint, from: nil)
+            initialEval = evaluatePointerInSliding(ptInSliding)
+        }
+
+        guard initialEval.inside else {
             handlePointerExitedBar()
             return
         }
 
-        lastCursorXInContainer = eval.cursorAlongAxis
+        var cursorAlongAxis = initialEval.cursorAlongAxis
+        if DockSettings.shared.hoverMagnification && !isWindowExpandedForWave {
+            setWindowExpandedForWave(true)
+            let expandedWinPt = convertPoint(fromScreen: NSEvent.mouseLocation)
+            let expandedSlidingPt = slidingContainer.convert(expandedWinPt, from: nil)
+            cursorAlongAxis = evaluatePointerInSliding(expandedSlidingPt).cursorAlongAxis
+        }
+
+        if ignoresMouseEvents { ignoresMouseEvents = false }
+        isPointerHoveringBar = true
+        lastCursorXInContainer = cursorAlongAxis
         targetWaveEnvelope = DockSettings.shared.hoverMagnification ? 1.0 : 0.0
-        installActiveHoverMonitorsIfNeeded()
         renderCurrentWaveFrame()
         ensureEnvelopeTimerIfNeeded()
+        MultiScreenController.shared.refreshMouseMonitorState()
     }
 
     func handlePointerExitedBar() {
         removeActiveHoverMonitors()
+        isPointerHoveringBar = false
         targetWaveEnvelope = 0.0
         HoverBubbleController.shared.hide()
         if waveEnvelope <= 0.001 {
             waveEnvelope = 0.0
             lastCursorXInContainer = nil
             stopEnvelopeTimer()
-            renderCurrentWaveFrame()
-        } else {
-            ensureEnvelopeTimerIfNeeded()
-        }
-    }
-
-    private func installActiveHoverMonitorsIfNeeded() {
-        guard activeHoverGlobalMonitor == nil, activeHoverLocalMonitor == nil else { return }
-        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
-        activeHoverGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
-            guard let self = self else { return }
-            let winPt = self.convertPoint(fromScreen: NSEvent.mouseLocation)
-            self.handlePointerInWindow(winPt)
-        }
-        activeHoverLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            if let self = self {
-                let winPt = self.convertPoint(fromScreen: NSEvent.mouseLocation)
-                self.handlePointerInWindow(winPt)
+            setWindowExpandedForWave(false)
+            if isRevealed {
+                ignoresMouseEvents = false
             }
-            return event
+            renderCurrentWaveFrame()
+            MultiScreenController.shared.refreshMouseMonitorState()
+        } else {
+            // While the expanded panel finishes its 90 ms settle, pass clicks in headroom through immediately
+            if isWindowExpandedForWave && !isContextMenuOpen && !isDragDestinationActive && !FolderStackController.shared.isDraggingFile {
+                ignoresMouseEvents = true
+            }
+            ensureEnvelopeTimerIfNeeded()
         }
     }
 
@@ -1966,8 +2321,12 @@ final class DockBarPanel: NSPanel {
             if eval.inside {
                 lastCursorXInContainer = eval.cursorAlongAxis
             } else {
+                isPointerHoveringBar = false
                 targetWaveEnvelope = 0.0
                 removeActiveHoverMonitors()
+                if !isContextMenuOpen && !isDragDestinationActive && !FolderStackController.shared.isDraggingFile && !ignoresMouseEvents {
+                    ignoresMouseEvents = true
+                }
                 HoverBubbleController.shared.hide()
             }
         }
@@ -1986,8 +2345,15 @@ final class DockBarPanel: NSPanel {
             waveEnvelope = targetWaveEnvelope
             if targetWaveEnvelope == 0 {
                 lastCursorXInContainer = nil
+                stopEnvelopeTimer()
+                setWindowExpandedForWave(false)
+                if isRevealed {
+                    ignoresMouseEvents = false
+                }
+                MultiScreenController.shared.refreshMouseMonitorState()
+            } else {
+                stopEnvelopeTimer()
             }
-            stopEnvelopeTimer()
         }
 
         renderCurrentWaveFrame()
@@ -1999,7 +2365,7 @@ final class DockBarPanel: NSPanel {
             currentEdge.isVertical ? slidingContainer.frame.height : slidingContainer.frame.width,
             currentBarSize.width
         )
-        let effectiveCursorPos = (targetWaveEnvelope > 0 || waveEnvelope > 0.001 || activeHoverGlobalMonitor != nil)
+        let effectiveCursorPos = (targetWaveEnvelope > 0 || waveEnvelope > 0.001 || isPointerHoveringBar)
             ? lastCursorXInContainer
             : nil
 
@@ -2031,7 +2397,7 @@ final class DockBarPanel: NSPanel {
         case .right:
             let bgMinY = containerSpan - (layout.barOriginXInContainer + layout.barWidth)
             bgFrame = NSRect(
-                x: topHeadroom,
+                x: activeTopHeadroom,
                 y: bgMinY,
                 width: currentBarSize.height,
                 height: layout.barWidth
@@ -2094,7 +2460,7 @@ final class DockBarPanel: NSPanel {
 
         if !hasActivePopup,
            !FolderStackController.shared.isVisible,
-           activeHoverGlobalMonitor != nil,
+           isPointerHoveringBar,
            let hIdx = layout.hoveredSlotIndex,
            hIdx < renderedElements.count,
            case .tile(let hoveredTile) = renderedElements[hIdx] {
@@ -2111,6 +2477,7 @@ final class DockBarPanel: NSPanel {
     func reveal(animated: Bool, on screen: NSScreen) {
         animationToken &+= 1
         isRevealed = true
+        isWindowExpandedForWave = false
         ignoresMouseEvents = false
 
         positionWindowFrame(on: screen)
@@ -2134,12 +2501,12 @@ final class DockBarPanel: NSPanel {
                 slidingContainer.animator().alphaValue = 1.0
             }, completionHandler: { [weak self] in
                 guard let self = self, self.isRevealed else { return }
-                let winPt = self.convertPoint(fromScreen: NSEvent.mouseLocation)
-                self.handlePointerInWindow(winPt)
+                self.syncMousePassthrough(at: NSEvent.mouseLocation)
             })
         } else {
             slidingContainer.frame.origin = targetOrigin
             slidingContainer.alphaValue = 1.0
+            syncMousePassthrough(at: NSEvent.mouseLocation)
         }
     }
 
@@ -2154,6 +2521,9 @@ final class DockBarPanel: NSPanel {
         animationToken &+= 1
         let token = animationToken
         isRevealed = false
+        isWindowExpandedForWave = false
+        isDragDestinationActive = false
+        isPointerHoveringBar = false
         ignoresMouseEvents = true
 
         removeActiveHoverMonitors()
@@ -2276,44 +2646,26 @@ final class DockBarPanel: NSPanel {
 
     private func positionWindowFrame(on screen: NSScreen) {
         let margin = DockSettings.shared.bottomMargin
-        let crossThickness = currentBarSize.height + topHeadroom
+        let targetFrame = DockLayoutMath.panelWindowFrame(
+            screenFrame: screen.frame,
+            barSize: currentBarSize,
+            edge: currentEdge,
+            margin: margin,
+            topHeadroom: activeTopHeadroom,
+            sideHeadroom: activeSideHeadroom
+        )
+        let crossThickness = currentBarSize.height + activeTopHeadroom
 
         switch currentEdge {
         case .bottom:
-            let winWidth = min(screen.frame.width, currentBarSize.width + maxWaveSideHeadroom * 2)
-            let winHeight = margin + crossThickness
-            slidingContainer.frame.size = NSSize(width: winWidth, height: crossThickness)
-            itemsContainer.frame = NSRect(x: 0, y: 0, width: winWidth, height: crossThickness)
-            let originX = round(screen.frame.midX - winWidth / 2.0)
-            let originY = round(screen.frame.minY)
-            let targetFrame = NSRect(x: originX, y: originY, width: winWidth, height: winHeight)
-            if frame != targetFrame {
-                setFrame(targetFrame, display: true)
-            }
-
-        case .left:
-            let winWidth = margin + crossThickness
-            let winHeight = min(screen.frame.height, currentBarSize.width + maxWaveSideHeadroom * 2)
-            slidingContainer.frame.size = NSSize(width: crossThickness, height: winHeight)
-            itemsContainer.frame = NSRect(x: 0, y: 0, width: crossThickness, height: winHeight)
-            let originX = round(screen.frame.minX)
-            let originY = round(screen.frame.midY - winHeight / 2.0)
-            let targetFrame = NSRect(x: originX, y: originY, width: winWidth, height: winHeight)
-            if frame != targetFrame {
-                setFrame(targetFrame, display: true)
-            }
-
-        case .right:
-            let winWidth = margin + crossThickness
-            let winHeight = min(screen.frame.height, currentBarSize.width + maxWaveSideHeadroom * 2)
-            slidingContainer.frame.size = NSSize(width: crossThickness, height: winHeight)
-            itemsContainer.frame = NSRect(x: 0, y: 0, width: crossThickness, height: winHeight)
-            let originX = round(screen.frame.maxX - winWidth)
-            let originY = round(screen.frame.midY - winHeight / 2.0)
-            let targetFrame = NSRect(x: originX, y: originY, width: winWidth, height: winHeight)
-            if frame != targetFrame {
-                setFrame(targetFrame, display: true)
-            }
+            slidingContainer.frame.size = NSSize(width: targetFrame.width, height: crossThickness)
+            itemsContainer.frame = NSRect(x: 0, y: 0, width: targetFrame.width, height: crossThickness)
+        case .left, .right:
+            slidingContainer.frame.size = NSSize(width: crossThickness, height: targetFrame.height)
+            itemsContainer.frame = NSRect(x: 0, y: 0, width: crossThickness, height: targetFrame.height)
+        }
+        if frame != targetFrame {
+            setFrame(targetFrame, display: true)
         }
     }
 }

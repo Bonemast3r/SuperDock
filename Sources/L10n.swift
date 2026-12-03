@@ -456,6 +456,40 @@ enum L10n {
         )
     }
 
+    static var positionFollowGlobal: String {
+        tr(
+            en: "Global",
+            es: "Global",
+            fr: "Global",
+            de: "Global",
+            pt: "Global",
+            it: "Globale",
+            ja: "グローバル",
+            zh: "全局默认"
+        )
+    }
+
+    static var showDockOnDisplay: String {
+        tr(
+            en: "Show Dock on This Display",
+            es: "Mostrar Dock en esta pantalla",
+            fr: "Afficher le Dock sur cet écran",
+            de: "Dock auf diesem Display anzeigen",
+            pt: "Mostrar Dock nesta tela",
+            it: "Mostra il Dock su questo schermo",
+            ja: "このディスプレイにDockを表示",
+            zh: "在此显示器上显示程序坞"
+        )
+    }
+
+    static func localizedEdgeName(_ edge: DockScreenEdge) -> String {
+        switch edge {
+        case .bottom: return positionBottom
+        case .left: return positionLeft
+        case .right: return positionRight
+        }
+    }
+
     static var sizeCompact: String {
         tr(
             en: "Compact (28 pt)",

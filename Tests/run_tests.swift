@@ -1280,27 +1280,28 @@ func testV161AuditHardeningAndWindowSpaceReservation() {
 
     // 6. Issue #8 Window Space Reservation math across Bottom, Left, and Right edges
     let secScreen = NSRect(x: 2560, y: 0, width: 2560, height: 1440)
+    let secVisible = NSRect(x: 2560, y: 0, width: 2560, height: 1412)
     let maxWin = NSRect(x: 2560, y: 0, width: 2560, height: 1412)
-    let clampedBottom = DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: maxWin, screenFrame: secScreen, dockThickness: 58, edge: .bottom, margin: 6)
+    let clampedBottom = DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: maxWin, screenFrame: secScreen, visibleFrame: secVisible, dockThickness: 58, edge: .bottom, margin: 6)
     expect(clampedBottom != nil, "Maximized window extending under bottom Dock must be clamped")
     if let cb = clampedBottom {
-        expect(abs(cb.minY - 66) < 0.01, "Clamped bottom window minY must equal dockThickness(58)+margin(6)+2 = 66 (got \(cb.minY))")
+        expect(abs(cb.minY - 68) < 0.01, "Clamped bottom window minY must equal dockThickness(58)+margin(6)+4 = 68 (got \(cb.minY))")
         expect(abs(cb.maxY - maxWin.maxY) < 1.0, "Clamped bottom window top edge must remain unchanged")
     }
     let smallWin = NSRect(x: 2700, y: 10, width: 800, height: 500)
     expect(
-        DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: smallWin, screenFrame: secScreen, dockThickness: 58, edge: .bottom, margin: 6) == nil,
+        DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: smallWin, screenFrame: secScreen, visibleFrame: secVisible, dockThickness: 58, edge: .bottom, margin: 6) == nil,
         "Small non-maximized window (<55% screen height) must not be forcibly resized"
     )
     let clearWin = NSRect(x: 2560, y: 80, width: 2560, height: 1300)
     expect(
-        DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: clearWin, screenFrame: secScreen, dockThickness: 58, edge: .bottom, margin: 6) == nil,
+        DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: clearWin, screenFrame: secScreen, visibleFrame: secVisible, dockThickness: 58, edge: .bottom, margin: 6) == nil,
         "Window already clearing the bottom Dock must not be modified"
     )
-    let clampedLeft = DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: maxWin, screenFrame: secScreen, dockThickness: 58, edge: .left, margin: 6)
-    expect(clampedLeft != nil && abs(clampedLeft!.minX - 2626) < 0.01, "Maximized window under left Dock must shift right by 66 pt")
-    let clampedRight = DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: maxWin, screenFrame: secScreen, dockThickness: 58, edge: .right, margin: 6)
-    expect(clampedRight != nil && abs(clampedRight!.maxX - (2560 + 2560 - 66)) < 0.01, "Maximized window under right Dock must trim right edge by 66 pt")
+    let clampedLeft = DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: maxWin, screenFrame: secScreen, visibleFrame: secVisible, dockThickness: 58, edge: .left, margin: 6)
+    expect(clampedLeft != nil && abs(clampedLeft!.minX - 2628) < 0.01, "Maximized window under left Dock must shift right by 68 pt")
+    let clampedRight = DockWindowSpaceMath.clampedWindowRect(windowAppKitRect: maxWin, screenFrame: secScreen, visibleFrame: secVisible, dockThickness: 58, edge: .right, margin: 6)
+    expect(clampedRight != nil && abs(clampedRight!.maxX - (2560 + 2560 - 68)) < 0.01, "Maximized window under right Dock must trim right edge by 68 pt")
 
     // 7. Localization completeness for new v1.6.1 strings
     for lang in AppLanguage.allCases where lang != .system {
@@ -1309,6 +1310,488 @@ func testV161AuditHardeningAndWindowSpaceReservation() {
         expect(!L10n.menuBarMoreItems.isEmpty, "menuBarMoreItems empty for \(lang)")
     }
     L10n.overrideLanguageForTesting = nil
+}
+
+// 23. Issue #9 Regression Tests: Zero-bleed Click-Through, Fitts Bezel Mapping, Idempotent Clamping (All 3 Edges) & Safe Settlement
+func testIssue9ClickThroughAndNoShrinkingLoop() {
+    // 1. Click-through & Fitts's Law bezel mapping across Left, Right, and Bottom edges
+    let leftBarFrame = NSRect(x: 0, y: 100, width: 56, height: 600)
+    let magnifiedFinder = NSRect(x: 10, y: 630, width: 64, height: 64) // protrudes to x=74 while hovering Finder
+
+    expect(
+        DockLayoutMath.isPointInsideInteractiveDock(
+            pointInSliding: NSPoint(x: 28, y: 400),
+            barFrame: leftBarFrame,
+            magnifiedIconFrames: [],
+            edge: .left,
+            edgeMargin: 6,
+            isWaveActive: false
+        ),
+        "Pointer inside visible Left Dock capsule must be interactive"
+    )
+
+    // Physical left-edge bezel strip maps straight onto bar centerline for Fitts's Law icon clicks
+    let leftBezelMapped = DockLayoutMath.mappedHitPointForBezel(
+        pointInSliding: NSPoint(x: -4, y: 400),
+        barFrame: leftBarFrame,
+        edge: .left,
+        edgeMargin: 6
+    )
+    expect(
+        leftBezelMapped != nil && leftBarFrame.contains(leftBezelMapped!) && abs(leftBezelMapped!.y - 400) < 0.01,
+        "Left bezel margin must map onto bar centerline preserving Y so hitTest hits the exact Dock tile"
+    )
+
+    // Adjacent window's red Close button / sidebar inside 40pt transparent headroom (x=70, y=650) when idle -> MUST pass through
+    expect(
+        DockLayoutMath.mappedHitPointForBezel(pointInSliding: NSPoint(x: 70, y: 650), barFrame: leftBarFrame, edge: .left, edgeMargin: 6) == nil,
+        "Desktop-facing headroom beside Left Dock must NEVER map into barFrame"
+    )
+    expect(
+        !DockLayoutMath.isPointInsideInteractiveDock(
+            pointInSliding: NSPoint(x: 70, y: 650),
+            barFrame: leftBarFrame,
+            magnifiedIconFrames: [magnifiedFinder],
+            edge: .left,
+            edgeMargin: 6,
+            isWaveActive: false
+        ),
+        "Transparent 40pt headroom beside idle Left Dock must pass through to underlying window"
+    )
+    // Directly over actively magnified Finder icon when wave IS active -> interactive; above it -> pass through
+    expect(
+        DockLayoutMath.isPointInsideInteractiveDock(
+            pointInSliding: NSPoint(x: 70, y: 650),
+            barFrame: leftBarFrame,
+            magnifiedIconFrames: [magnifiedFinder],
+            edge: .left,
+            edgeMargin: 6,
+            isWaveActive: true
+        ),
+        "Pointer directly on actively magnified icon must remain clickable while wave is active"
+    )
+    expect(
+        !DockLayoutMath.isPointInsideInteractiveDock(
+            pointInSliding: NSPoint(x: 70, y: 710),
+            barFrame: leftBarFrame,
+            magnifiedIconFrames: [magnifiedFinder],
+            edge: .left,
+            edgeMargin: 6,
+            isWaveActive: true
+        ),
+        "Point above magnified icon in side headroom must pass through even while wave is active"
+    )
+
+    // Right edge (bar sits at x = 40..96 in slidingContainer; bezel margin is x = 96..102; desktop headroom is x = 0..40)
+    let rightBarFrame = NSRect(x: 40, y: 100, width: 56, height: 600)
+    let rightBezelMapped = DockLayoutMath.mappedHitPointForBezel(
+        pointInSliding: NSPoint(x: 101, y: 350),
+        barFrame: rightBarFrame,
+        edge: .right,
+        edgeMargin: 6
+    )
+    expect(
+        rightBezelMapped != nil && rightBarFrame.contains(rightBezelMapped!) && abs(rightBezelMapped!.y - 350) < 0.01,
+        "Right bezel margin (x=101) must map onto bar centerline so Fitts's Law clicking works on Right edge"
+    )
+    expect(
+        !DockLayoutMath.isPointInsideInteractiveDock(
+            pointInSliding: NSPoint(x: 20, y: 350),
+            barFrame: rightBarFrame,
+            magnifiedIconFrames: [],
+            edge: .right,
+            edgeMargin: 6,
+            isWaveActive: false
+        ),
+        "Desktop-facing headroom to the left of idle Right Dock (x=20) must pass clicks through"
+    )
+
+    // Bottom edge headroom + Fitts's Law bottom bezel check
+    let bottomBarFrame = NSRect(x: 200, y: 0, width: 600, height: 56)
+    expect(
+        !DockLayoutMath.isPointInsideInteractiveDock(
+            pointInSliding: NSPoint(x: 300, y: 70),
+            barFrame: bottomBarFrame,
+            magnifiedIconFrames: [],
+            edge: .bottom,
+            edgeMargin: 6,
+            isWaveActive: false
+        ),
+        "Transparent topHeadroom above idle Bottom Dock must pass clicks through"
+    )
+    let bottomBezelMapped = DockLayoutMath.mappedHitPointForBezel(
+        pointInSliding: NSPoint(x: 300, y: -4),
+        barFrame: bottomBarFrame,
+        edge: .bottom,
+        edgeMargin: 6
+    )
+    expect(
+        bottomBezelMapped != nil && bottomBarFrame.contains(bottomBezelMapped!) && abs(bottomBezelMapped!.x - 300) < 0.01,
+        "Bottom screen-edge bezel gap must map onto bar centerline preserving X for Fitts's Law clicking"
+    )
+
+    // 2. Idempotent 10-tick clamping across Left, Right, and Bottom edges (including displaced secondary display)
+    let display = NSRect(x: -1280, y: 120, width: 1280, height: 720)
+    let visible = NSRect(x: -1280, y: 120, width: 1280, height: 695)
+    let clearance: CGFloat = 52 + 6 + 4 // 62
+
+    // 2a. Left edge: simulate stubborn Chrome rejecting AXPosition for 10 ticks
+    var simLeft = NSRect(x: -1280, y: 120, width: 1280, height: 695)
+    let expectedLeftW: CGFloat = 1280 - clearance // 1218
+    for tick in 1...10 {
+        let clamped = DockWindowSpaceMath.clampedWindowRect(
+            windowAppKitRect: simLeft, screenFrame: display, visibleFrame: visible, dockThickness: 52, edge: .left, margin: 6
+        )
+        expect(clamped != nil, "Left tick \(tick): intruding window must propose move")
+        if let c = clamped {
+            expect(abs(c.width - expectedLeftW) < 0.01, "Left tick \(tick): width must stay idempotent at \(expectedLeftW) (got \(c.width))")
+            expect(abs(c.origin.x - (-1280 + clearance)) < 0.01, "Left tick \(tick): origin.x must stay at \(-1280 + clearance)")
+            simLeft.size.width = c.width // simulate rejected AXPosition
+        }
+    }
+    expect(abs(simLeft.width - expectedLeftW) < 0.01, "Left: 10 ticks with rejected AXPosition must never shrink below \(expectedLeftW)")
+
+    // 2b. Right edge: maximized 10-tick idempotency + wide offset window MUST NOT teleport left to screen.minX
+    var simRight = NSRect(x: -1280, y: 120, width: 1280, height: 695)
+    for tick in 1...10 {
+        let clamped = DockWindowSpaceMath.clampedWindowRect(
+            windowAppKitRect: simRight, screenFrame: display, visibleFrame: visible, dockThickness: 52, edge: .right, margin: 6
+        )
+        if tick == 1 {
+            expect(clamped != nil && abs(clamped!.width - expectedLeftW) < 0.01 && abs(clamped!.origin.x - (-1280)) < 0.01,
+                   "Right tick 1: maximized window must trim cleanly to width \(expectedLeftW)")
+            if let c = clamped { simRight = c }
+        } else {
+            expect(clamped == nil, "Right tick \(tick): already-cleared window must return nil")
+        }
+    }
+    let wideOffsetRight = NSRect(x: 200, y: 0, width: 1400, height: 800)
+    let rightScreen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let clampedOffsetRight = DockWindowSpaceMath.clampedWindowRect(
+        windowAppKitRect: wideOffsetRight, screenFrame: rightScreen, visibleFrame: rightScreen, dockThickness: 58, edge: .right, margin: 6
+    )
+    expect(
+        clampedOffsetRight != nil
+            && abs(clampedOffsetRight!.origin.x - 200) < 0.01
+            && abs(clampedOffsetRight!.maxX - (1440 - 68)) < 0.01,
+        "Right edge: wide offset window (x=200, w=1400) must stay anchored at x=200 and trim right edge without teleporting to x=0"
+    )
+
+    // 2c. Bottom edge: 10-tick idempotency with rejected origin.y
+    var simBottom = NSRect(x: -1280, y: 120, width: 1280, height: 695)
+    let expectedBottomH: CGFloat = 695 - clearance // 633
+    for tick in 1...10 {
+        let clamped = DockWindowSpaceMath.clampedWindowRect(
+            windowAppKitRect: simBottom, screenFrame: display, visibleFrame: visible, dockThickness: 52, edge: .bottom, margin: 6
+        )
+        expect(clamped != nil, "Bottom tick \(tick): intruding window must propose clamp")
+        if let c = clamped {
+            expect(abs(c.height - expectedBottomH) < 0.01, "Bottom tick \(tick): height must stay idempotent at \(expectedBottomH) (got \(c.height))")
+            simBottom.size.height = c.height // simulate rejected origin move
+        }
+    }
+    expect(abs(simBottom.height - expectedBottomH) < 0.01, "Bottom: 10 ticks must never shrink below \(expectedBottomH)")
+
+    // 3. Non-maximized large window (70% width) overlapping Left Dock shifts cleanly without shrinking
+    let wideNonMax = NSRect(x: -1280, y: 120, width: 900, height: 695)
+    let shiftedLeft = DockWindowSpaceMath.clampedWindowRect(
+        windowAppKitRect: wideNonMax, screenFrame: display, visibleFrame: visible, dockThickness: 52, edge: .left, margin: 6
+    )
+    expect(
+        shiftedLeft != nil && abs(shiftedLeft!.origin.x - (-1280 + clearance)) < 0.01 && abs(shiftedLeft!.width - 900) < 0.01,
+        "70%-wide window behind Left Dock must shift right preserving width=900"
+    )
+
+    // 4. Safe post-write verification: rejects stuck origin, 4-10px micro-nudge, and off-screen overflow across all 3 edges
+    let screen0 = NSRect(x: 0, y: 0, width: 1280, height: 720)
+    let targetLeft = NSRect(x: 62, y: 0, width: 1218, height: 695)
+    expect(!DockWindowSpaceMath.didWindowSettleSafely(after: NSRect(x: 0, y: 0, width: 1218, height: 695), target: targetLeft, screenFrame: screen0, edge: .left),
+           "Stuck origin.x=0 must fail verification")
+    expect(!DockWindowSpaceMath.didWindowSettleSafely(after: NSRect(x: 10, y: 0, width: 1218, height: 695), target: targetLeft, screenFrame: screen0, edge: .left),
+           "10px partial micro-nudge must fail verification (no 4px false positive)")
+    expect(!DockWindowSpaceMath.didWindowSettleSafely(after: NSRect(x: 62, y: 0, width: 1280, height: 695), target: targetLeft, screenFrame: screen0, edge: .left),
+           "Rejected shrink + accepted move spilling off right edge (maxX=1342 > 1280) must fail verification")
+    expect(DockWindowSpaceMath.didWindowSettleSafely(after: targetLeft, target: targetLeft, screenFrame: screen0, edge: .left),
+           "Cleanly settled Left window must pass verification")
+
+    let targetRight = NSRect(x: 0, y: 0, width: 1218, height: 695)
+    expect(!DockWindowSpaceMath.didWindowSettleSafely(after: NSRect(x: -40, y: 0, width: 1258, height: 695), target: targetRight, screenFrame: screen0, edge: .right),
+           "Right window spilling off left edge (minX=-40) must fail verification")
+    expect(DockWindowSpaceMath.didWindowSettleSafely(after: targetRight, target: targetRight, screenFrame: screen0, edge: .right),
+           "Cleanly settled Right window must pass verification")
+
+    let targetBottom = NSRect(x: 0, y: 62, width: 1280, height: 633)
+    expect(!DockWindowSpaceMath.didWindowSettleSafely(after: NSRect(x: 0, y: 12, width: 1280, height: 633), target: targetBottom, screenFrame: screen0, edge: .bottom),
+           "Bottom window stopping short at y=12 must fail verification")
+    expect(!DockWindowSpaceMath.didWindowSettleSafely(after: NSRect(x: 0, y: 62, width: 1280, height: 700), target: targetBottom, screenFrame: screen0, edge: .bottom),
+           "Bottom window spilling above screen maxY (762 > 720) must fail verification")
+    expect(DockWindowSpaceMath.didWindowSettleSafely(after: targetBottom, target: targetBottom, screenFrame: screen0, edge: .bottom),
+           "Cleanly settled Bottom window must pass verification")
+
+    // 5. Tight-when-idle DockBarPanel frame: zero overlap with clamped windows AND 0.0 pt capsule shift on expand across all 3 edges
+    let testBarSize = NSSize(width: 500, height: 56)
+    let testMargin: CGFloat = 6
+    let testScreen = NSRect(x: 100, y: 50, width: 1920, height: 1080)
+    for edge in [DockScreenEdge.bottom, .left, .right] {
+        let tight = DockLayoutMath.panelWindowFrame(screenFrame: testScreen, barSize: testBarSize, edge: edge, margin: testMargin, topHeadroom: 3, sideHeadroom: 4)
+        let expanded = DockLayoutMath.panelWindowFrame(screenFrame: testScreen, barSize: testBarSize, edge: edge, margin: testMargin, topHeadroom: 40, sideHeadroom: 58)
+        let clamped = DockWindowSpaceMath.clampedWindowRect(
+            windowAppKitRect: testScreen, screenFrame: testScreen, visibleFrame: testScreen, dockThickness: testBarSize.height, edge: edge, margin: testMargin
+        )
+        expect(clamped != nil, "panelWindowFrame test: maximized window must clamp on \(edge)")
+        if let cw = clamped {
+            let inter = tight.intersection(cw)
+            expect(inter.isNull || inter.width <= 0 || inter.height <= 0,
+                   "Tight idle Dock window on \(edge) must have ZERO overlap with clamped adjacent window (inter=\(inter))")
+        }
+        // Verify glass capsule screen rect is 100% invariant between tight (3/4) and expanded (40/58)
+        switch edge {
+        case .bottom:
+            let tightCapsuleMinY = tight.minY + testMargin
+            let expCapsuleMinY = expanded.minY + testMargin
+            let tightCapsuleCenterX = tight.midX
+            let expCapsuleCenterX = expanded.midX
+            expect(abs(tightCapsuleMinY - expCapsuleMinY) < 0.01 && abs(tightCapsuleCenterX - expCapsuleCenterX) < 0.01,
+                   "Bottom glass capsule must stay at identical screen coordinates on expand")
+        case .left:
+            let tightCapsuleMinX = tight.minX + testMargin
+            let expCapsuleMinX = expanded.minX + testMargin
+            expect(abs(tightCapsuleMinX - expCapsuleMinX) < 0.01 && abs(tight.midY - expanded.midY) < 0.01,
+                   "Left glass capsule must stay at identical screen coordinates on expand")
+        case .right:
+            let tightCapsuleMinX = tight.minX + 3
+            let expCapsuleMinX = expanded.minX + 40
+            expect(abs(tightCapsuleMinX - expCapsuleMinX) < 0.01 && abs(tight.midY - expanded.midY) < 0.01,
+                   "Right glass capsule must stay at identical screen coordinates on expand")
+        }
+    }
+
+    // 6. Finder drag-and-drop regression test: NSImageView inside DockTileView MUST NOT hijack NSFilenamesPboardType
+    let tmpDownloads = FileManager.default.temporaryDirectory.appendingPathComponent("msd-drag-test-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tmpDownloads) }
+    try? FileManager.default.createDirectory(at: tmpDownloads, withIntermediateDirectories: true)
+
+    let downloadsItem = DockItem(
+        id: "test-downloads",
+        label: "Downloads",
+        kind: .directoryOrFile(url: tmpDownloads, isDirectory: true),
+        icon: NSImage(size: NSSize(width: 48, height: 48)),
+        isRunning: false,
+        isFrontmost: false
+    )
+    let trashItem = DockItem(
+        id: "test-trash",
+        label: "Trash",
+        kind: .trash(isFull: false),
+        icon: NSImage(size: NSSize(width: 48, height: 48)),
+        isRunning: false,
+        isFrontmost: false
+    )
+    for tile in [DockTileView(item: downloadsItem, iconSize: 48), DockTileView(item: trashItem, iconSize: 48)] {
+        expect(tile.registeredDraggedTypes.contains(.fileURL), "DockTileView must register .fileURL")
+        expect(tile.registeredDraggedTypes.contains(NSPasteboard.PasteboardType("NSFilenamesPboardType")),
+               "DockTileView must register NSFilenamesPboardType")
+        for sub in tile.subviews {
+            expect(sub.registeredDraggedTypes.isEmpty,
+                   "Internal NSImageView subview MUST unregister dragged types so CoreDrag reaches DockTileView (got \(sub.registeredDraggedTypes))")
+        }
+        let centerHit = tile.hitTest(NSPoint(x: tile.frame.midX, y: tile.frame.midY))
+        expect(centerHit === tile, "DockTileView.hitTest must return DockTileView itself, never NSImageView")
+    }
+
+    // Verify extractDraggedFileURLs handles both modern .fileURL and legacy NSFilenamesPboardType pasteboards
+    let sampleFile = tmpDownloads.appendingPathComponent("sample.txt")
+    try? "hello".write(to: sampleFile, atomically: true, encoding: .utf8)
+    let pbModern = NSPasteboard.withUniqueName()
+    pbModern.writeObjects([sampleFile as NSURL])
+    expect(DockTileView.extractDraggedFileURLs(from: pbModern).first?.standardizedFileURL == sampleFile.standardizedFileURL,
+           "extractDraggedFileURLs must decode modern .fileURL pasteboard")
+    pbModern.releaseGlobally()
+
+    let pbLegacy = NSPasteboard.withUniqueName()
+    let legacyType = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+    pbLegacy.declareTypes([legacyType], owner: nil)
+    pbLegacy.setPropertyList([sampleFile.path], forType: legacyType)
+    expect(DockTileView.extractDraggedFileURLs(from: pbLegacy).first?.standardizedFileURL == sampleFile.standardizedFileURL,
+           "extractDraggedFileURLs must decode legacy NSFilenamesPboardType pasteboard")
+    pbLegacy.releaseGlobally()
+}
+
+// 24. Per-display Dock position (v1.7.0): Global / Bottom / Left / Right per monitor + twin disambiguation + heterogeneous clamping + 8-language L10n
+func testV170PerDisplayDockPosition() {
+    defer { L10n.overrideLanguageForTesting = nil }
+
+    // 1. Exhaustive resolution matrix: nil override follows global; explicit override always wins
+    for nativeEdge in DockScreenEdge.allCases {
+        expect(
+            DockSettings.resolveDockEdge(overrideEdge: nil, globalPosition: .system, nativeEdge: nativeEdge) == nativeEdge,
+            "Nil override + .system must follow native edge \(nativeEdge)"
+        )
+        expect(
+            DockSettings.resolveDockEdge(overrideEdge: nil, globalPosition: .bottom, nativeEdge: nativeEdge) == .bottom,
+            "Nil override + .bottom must resolve to .bottom"
+        )
+        expect(
+            DockSettings.resolveDockEdge(overrideEdge: nil, globalPosition: .left, nativeEdge: nativeEdge) == .left,
+            "Nil override + .left must resolve to .left"
+        )
+        expect(
+            DockSettings.resolveDockEdge(overrideEdge: nil, globalPosition: .right, nativeEdge: nativeEdge) == .right,
+            "Nil override + .right must resolve to .right"
+        )
+        for explicitOverride in DockScreenEdge.allCases {
+            for globalPref in DockPositionPreference.allCases {
+                expect(
+                    DockSettings.resolveDockEdge(overrideEdge: explicitOverride, globalPosition: globalPref, nativeEdge: nativeEdge) == explicitOverride,
+                    "Explicit per-display override \(explicitOverride) must always beat global \(globalPref) and native \(nativeEdge)"
+                )
+            }
+        }
+    }
+
+    // 2. Isolated UserDefaults suite persistence + twin-monitor independent slots + onChange callback
+    let suiteName = "io.github.fgomsan.MultiScreenDock.tests.perScreenPos.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let settings = DockSettings(defaults: defaults)
+    expect(settings.perScreenDockPositions.isEmpty, "Fresh suite must start with zero per-display position overrides")
+
+    var changeCount = 0
+    settings.onChange = { changeCount += 1 }
+    settings.perScreenDockPositions = [
+        "uuid:ARZOPA@slot:1": DockScreenEdge.left.rawValue,
+        "uuid:ARZOPA@slot:2": DockScreenEdge.right.rawValue,
+        "uuid:LG@slot:1": DockScreenEdge.bottom.rawValue
+    ]
+    expect(changeCount == 1, "Updating perScreenDockPositions must trigger onChange")
+
+    // Verify reload across fresh DockSettings instance backed by the same suite
+    let reloaded = DockSettings(defaults: defaults)
+    expect(reloaded.perScreenDockPositions["uuid:ARZOPA@slot:1"] == "left", "Twin monitor slot 1 must persist .left")
+    expect(reloaded.perScreenDockPositions["uuid:ARZOPA@slot:2"] == "right", "Twin monitor slot 2 must persist .right")
+    expect(reloaded.perScreenDockPositions["uuid:LG@slot:1"] == "bottom", "Upper monitor slot 1 must persist .bottom")
+
+    // Live NSScreen round-trip (works on headless 0-screen CI and real multi-monitor Macs)
+    let liveScreens = NSScreen.screens
+    if let firstScreen = liveScreens.first {
+        settings.dockPosition = .bottom
+        expect(settings.dockPositionOverride(for: firstScreen, among: liveScreens) == nil, "Unconfigured live screen must return nil override")
+        expect(settings.effectiveDockEdge(for: firstScreen, among: liveScreens, nativeEdgeOverride: .right) == .bottom,
+               "Unconfigured live screen must follow global .bottom")
+
+        settings.setDockPositionOverride(.left, for: firstScreen, among: liveScreens)
+        expect(settings.dockPositionOverride(for: firstScreen, among: liveScreens) == .left,
+               "setDockPositionOverride(.left) must persist for live screen")
+        expect(settings.effectiveDockEdge(for: firstScreen, among: liveScreens, nativeEdgeOverride: .bottom) == .left,
+               "effectiveDockEdge(for:) must return .left override even when global is .bottom")
+
+        settings.setDockPositionOverride(.right, for: firstScreen, among: liveScreens)
+        expect(settings.effectiveDockEdge(for: firstScreen, among: liveScreens, nativeEdgeOverride: .bottom) == .right,
+               "setDockPositionOverride(.right) must overwrite previous override cleanly")
+
+        settings.setDockPositionOverride(nil, for: firstScreen, among: liveScreens)
+        expect(settings.dockPositionOverride(for: firstScreen, among: liveScreens) == nil,
+               "setDockPositionOverride(nil) must clear override back to Global")
+        expect(settings.effectiveDockEdge(for: firstScreen, among: liveScreens, nativeEdgeOverride: .bottom) == .bottom,
+               "After clearing override, effectiveDockEdge(for:) must fall back to global .bottom")
+    }
+
+    // 3. Heterogeneous 5-monitor desk simulation: ARZOPA L (.left), ARZOPA R (.right), LG Upper (.bottom)
+    let mbp = NSRect(x: 0, y: 0, width: 1728, height: 1117)
+    let arzopaL = NSRect(x: -1920, y: 37, width: 1920, height: 1080)
+    let arzopaR = NSRect(x: 1728, y: 37, width: 1920, height: 1080)
+    let lgUpper = NSRect(x: -1632, y: 1117, width: 2560, height: 1440)
+    let deskFrames = [mbp, arzopaL, arzopaR, lgUpper]
+
+    expect(!DockLayoutMath.hasAdjacentMonitor(on: .left, targetFrame: arzopaL, among: deskFrames),
+           "Outer left edge of ARZOPA (1) has no adjacent monitor")
+    expect(!DockLayoutMath.hasAdjacentMonitor(on: .right, targetFrame: arzopaR, among: deskFrames),
+           "Outer right edge of ARZOPA (2) has no adjacent monitor")
+    expect(DockLayoutMath.hasAdjacentMonitor(on: .bottom, targetFrame: lgUpper, among: deskFrames),
+           "Bottom edge of stacked upper LG UltraFine shares a border with lower displays")
+
+    let barSize = NSSize(width: 480, height: 54)
+    let margin: CGFloat = 6
+    let setups: [(NSRect, DockScreenEdge)] = [(arzopaL, .left), (arzopaR, .right), (lgUpper, .bottom)]
+    for (frame, edge) in setups {
+        let clamped = DockWindowSpaceMath.clampedWindowRect(
+            windowAppKitRect: frame, screenFrame: frame, visibleFrame: frame, dockThickness: barSize.height, edge: edge, margin: margin
+        )
+        let tightDock = DockLayoutMath.panelWindowFrame(
+            screenFrame: frame, barSize: barSize, edge: edge, margin: margin, topHeadroom: 3, sideHeadroom: 4
+        )
+        expect(clamped != nil, "Heterogeneous desk screen on \(edge) must clamp maximized window")
+        if let c = clamped {
+            let overlap = tightDock.intersection(c)
+            expect(overlap.isNull || overlap.width <= 0 || overlap.height <= 0,
+                   "Per-display \(edge) Dock must have zero overlap with its clamped window (overlap=\(overlap))")
+            expect(DockWindowSpaceMath.didWindowSettleSafely(after: c, target: c, screenFrame: frame, edge: edge),
+                   "Per-display \(edge) clamped window must satisfy post-write safety check")
+        }
+        let trigger = DockLayoutMath.triggerZone(screenFrame: frame, barSize: barSize, hasScreenBelow: false, edge: edge)
+        let keepAlive = DockLayoutMath.keepAliveZone(screenFrame: frame, barSize: barSize, bottomMargin: margin, edge: edge)
+        expect(keepAlive.contains(trigger), "Per-display \(edge) keep-alive zone must strictly contain trigger zone")
+    }
+
+    // 4. All 8 languages provide non-empty per-display UI strings and distinct localized edge names
+    for lang in AppLanguage.allCases where lang != .system {
+        L10n.overrideLanguageForTesting = lang
+        expect(!L10n.positionFollowGlobal.isEmpty, "positionFollowGlobal empty for \(lang)")
+        expect(!L10n.showDockOnDisplay.isEmpty, "showDockOnDisplay empty for \(lang)")
+        let b = L10n.localizedEdgeName(.bottom)
+        let l = L10n.localizedEdgeName(.left)
+        let r = L10n.localizedEdgeName(.right)
+        expect(!b.isEmpty && !l.isEmpty && !r.isEmpty, "localizedEdgeName empty for \(lang)")
+        expect(b != l && l != r && b != r, "localizedEdgeName values must be distinct for \(lang)")
+    }
+
+    // 5. Codex audit hardening: single <-> twin hot-plug key reconciliation & bottom menu-bar topLimit verification
+    let baseKey = "uuid:ARZOPA-SHARED"
+    let slot1 = "\(baseKey)@slot:1"
+    let slot2 = "\(baseKey)@slot:2"
+
+    // 5a. Single monitor set to .left -> plugging second twin lets slot 1 inherit .left while slot 2 stays Global (nil)
+    let singleMap = DockSettings.updatedPerScreenDockPositions(map: [:], edge: .left, effectiveKey: baseKey, baseKey: baseKey)
+    expect(DockSettings.resolvePerScreenDockPositionOverride(map: singleMap, effectiveKey: slot1, baseKey: baseKey) == .left,
+           "Connecting a twin monitor must preserve prior single-monitor override on slot 1")
+    expect(DockSettings.resolvePerScreenDockPositionOverride(map: singleMap, effectiveKey: slot2, baseKey: baseKey) == nil,
+           "Newly connected twin monitor on slot 2 must remain Global (nil)")
+
+    // 5b. Explicit twin overrides (slot1=.left, slot2=.right) -> unplugging twin 2 preserves slot 1 override on remaining monitor
+    var twinMap = DockSettings.updatedPerScreenDockPositions(map: singleMap, edge: .left, effectiveKey: slot1, baseKey: baseKey)
+    twinMap = DockSettings.updatedPerScreenDockPositions(map: twinMap, edge: .right, effectiveKey: slot2, baseKey: baseKey)
+    expect(twinMap[baseKey] == nil, "Setting explicit slot 1 override must clean legacy baseKey")
+    expect(DockSettings.resolvePerScreenDockPositionOverride(map: twinMap, effectiveKey: baseKey, baseKey: baseKey) == .left,
+           "Unplugging twin 2 must preserve slot 1's .left override on remaining single monitor")
+
+    // 5c. Resetting single monitor back to Global (nil) clears stale slot 1 alias so it never ghost-reappears
+    let clearedSingle = DockSettings.updatedPerScreenDockPositions(map: twinMap, edge: nil, effectiveKey: baseKey, baseKey: baseKey)
+    expect(DockSettings.resolvePerScreenDockPositionOverride(map: clearedSingle, effectiveKey: baseKey, baseKey: baseKey) == nil,
+           "Clearing single monitor to Global must resolve to nil")
+    expect(DockSettings.resolvePerScreenDockPositionOverride(map: clearedSingle, effectiveKey: slot1, baseKey: baseKey) == nil,
+           "Clearing single monitor to Global must also clear stale @slot:1 alias")
+    expect(DockSettings.resolvePerScreenDockPositionOverride(map: clearedSingle, effectiveKey: slot2, baseKey: baseKey) == .right,
+           "Clearing single monitor must not wipe slot 2's independent override")
+
+    // 5d. Bottom settlement verification must reject title bar sliding under top menu bar (visibleFrame.maxY)
+    let scr = NSRect(x: 0, y: 0, width: 1280, height: 720)
+    let visWithMenuBar = NSRect(x: 0, y: 0, width: 1280, height: 695)
+    let bottomTarget = NSRect(x: 0, y: 62, width: 1280, height: 633)
+    expect(!DockWindowSpaceMath.didWindowSettleSafely(
+        after: NSRect(x: 0, y: 62, width: 1280, height: 656), // maxY = 718 > visibleFrame.maxY (695)
+        target: bottomTarget,
+        screenFrame: scr,
+        edge: .bottom,
+        visibleFrame: visWithMenuBar
+    ), "Bottom window whose title bar slides under top menu bar (maxY=718 > 695) must fail verification")
+    expect(DockWindowSpaceMath.didWindowSettleSafely(
+        after: bottomTarget,
+        target: bottomTarget,
+        screenFrame: scr,
+        edge: .bottom,
+        visibleFrame: visWithMenuBar
+    ), "Bottom window staying within visibleFrame.maxY (695) must pass verification")
 }
 
 @main
@@ -1336,6 +1819,8 @@ struct TestRunner {
         testDockSpacerTilesParsingAndLayout()
         testSecondaryMenuBarGeometryAndPreferencesWindowIntegration()
         testV161AuditHardeningAndWindowSpaceReservation()
+        testIssue9ClickThroughAndNoShrinkingLoop()
+        testV170PerDisplayDockPosition()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {
