@@ -6,7 +6,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let statusMenu = NSMenu()
 
-    private static let showPreferencesNotification = NSNotification.Name("io.github.fgomsan.MultiScreenDock.showPreferences")
+    private static let showPreferencesNotification = NSNotification.Name("com.romainsamson.SuperDock.showPreferences")
+    private static let reloadSettingsNotification = NSNotification.Name("com.romainsamson.SuperDock.reloadSettings")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let bid = Bundle.main.bundleIdentifier ?? DockSettings.bundleIdentifier
@@ -34,19 +35,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             name: Self.showPreferencesNotification,
             object: nil
         )
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(handleExternalSettingsReload(_:)),
+            name: Self.reloadSettingsNotification,
+            object: nil
+        )
 
         if Bundle.main.bundleURL.pathExtension == "app" {
             DockSettings.shared.migrateLegacyLaunchAgentIfNeeded()
         }
 
         setupStatusItem()
-        if !DockSettings.effectiveIsAppStoreBuild {
-            UpdateChecker.shared.onUpdateStateChange = { [weak self] in
-                self?.refreshStatusItemIndicator()
-            }
-            UpdateChecker.shared.startAutomaticChecksIfEnabled()
-        }
         MultiScreenController.shared.start()
+        CursorPortalController.shared.start()
+        WindowSnapperController.shared.start()
 
         // On a single-screen MacBook (where the camera notch often hides extra menu bar items),
         // open Preferences on manual launch so the user sees immediate feedback without stealing focus at login.
@@ -55,10 +58,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        CursorPortalController.shared.stop()
+        WindowSnapperController.shared.stop()
+        WindowPreviewController.shared.hideImmediately()
+    }
+
     private func installMinimalMainMenu() {
         let mainMenu = NSMenu(title: "MainMenu")
         let appMenuItem = NSMenuItem()
-        let appMenu = NSMenu(title: "MultiScreenDock")
+        let appMenu = NSMenu(title: "SuperDock")
         let prefsItem = NSMenuItem(title: L10n.openPreferencesWindow, action: #selector(openPreferencesWindow(_:)), keyEquivalent: ",")
         prefsItem.target = self
         appMenu.addItem(prefsItem)
@@ -82,7 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func buildFreshSettingsMenu(includeShortcuts: Bool = true) -> NSMenu {
-        let m = NSMenu(title: "MultiScreenDock")
+        let m = NSMenu(title: "SuperDock")
         populateSettingsMenu(m, includeShortcuts: includeShortcuts)
         return m
     }
@@ -90,31 +99,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            if let img = NSImage(systemSymbolName: "dock.rectangle", accessibilityDescription: "MultiScreenDock") {
+            if let img = NSImage(systemSymbolName: "dock.rectangle", accessibilityDescription: "SuperDock") {
                 img.isTemplate = true
                 button.image = img
                 button.imagePosition = .imageLeading
             } else {
-                button.title = "Dock+"
+                button.title = "SuperDock"
             }
-            button.toolTip = L10n.tooltipStatus
+            button.toolTip = "SuperDock — Clic gauche : Préférences • Clic droit : Menu rapide"
+            button.target = self
+            button.action = #selector(onStatusItemClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
-        refreshStatusItemIndicator()
         statusMenu.delegate = self
-        statusItem.menu = statusMenu
+        statusItem.menu = nil
     }
 
-    private func refreshStatusItemIndicator() {
-        guard let button = statusItem?.button else { return }
-        let hasUpdate = !DockSettings.effectiveIsAppStoreBuild && (UpdateChecker.shared.availableUpdate != nil)
-        if button.image != nil {
-            button.title = hasUpdate ? " •" : ""
+    @objc private func onStatusItemClicked(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || (event?.modifierFlags.contains(.control) == true) {
+            populateSettingsMenu(statusMenu, includeShortcuts: true)
+            statusItem.menu = statusMenu
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
         } else {
-            button.title = hasUpdate ? "Dock+ •" : "Dock+"
+            PreferencesWindowController.shared.showWindow()
         }
     }
 
-    // MARK: - Dynamic Menu Construction
+    // MARK: - Compact Right-Click Menu (100% SuperDock)
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         populateSettingsMenu(menu, includeShortcuts: true)
@@ -122,42 +135,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func populateSettingsMenu(_ menu: NSMenu, includeShortcuts: Bool = true) {
         menu.removeAllItems()
-        statusItem?.button?.toolTip = L10n.tooltipStatus
-        refreshStatusItemIndicator()
         let settings = DockSettings.shared
         let counts = MultiScreenController.shared.statusCounts()
-        let nativeAutohide = settings.isNativeDockAutohideEnabled
 
-        let headerTitle: String
-        switch settings.visibilityMode {
-        case .autoHide:
-            headerTitle = L10n.headerAutoHide(enabledCount: counts.enabled, total: counts.total)
-        case .smartAutoHide:
-            headerTitle = L10n.headerSmartAutoHide(visible: counts.visibleNow, enabledCount: counts.enabled, total: counts.total)
-        case .alwaysVisible:
-            headerTitle = nativeAutohide
-                ? L10n.headerAllPanels(visible: counts.visibleNow, total: counts.total)
-                : L10n.headerHybrid(visible: counts.visibleNow, total: counts.total)
-        }
-        let header = NSMenuItem(title: headerTitle, action: nil, keyEquivalent: "")
+        let header = NSMenuItem(title: "SuperDock — \(counts.enabled) écran(s) actif(s)", action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
-
-        if !DockSettings.effectiveIsAppStoreBuild,
-           let available = UpdateChecker.shared.availableUpdate {
-            let updateBannerItem = NSMenuItem(
-                title: L10n.updateAvailableMenu(available.version),
-                action: #selector(showAvailableUpdate),
-                keyEquivalent: ""
-            )
-            updateBannerItem.target = self
-            menu.addItem(updateBannerItem)
-        }
-
         menu.addItem(.separator())
 
         let prefsItem = NSMenuItem(
-            title: L10n.openPreferencesWindow,
+            title: "Ouvrir SuperDock…",
             action: #selector(openPreferencesWindow(_:)),
             keyEquivalent: includeShortcuts ? "," : ""
         )
@@ -168,377 +155,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(prefsItem)
 
-        let secMenuBarItem = NSMenuItem(
-            title: L10n.showSecondaryMenuBar,
-            action: #selector(toggleSecondaryMenuBar),
+        let teleportItem = NSMenuItem(
+            title: "Téléporter le curseur (\(settings.cursorTeleportHotkey.displayString))",
+            action: #selector(onTeleportCursorMenu),
             keyEquivalent: ""
         )
-        secMenuBarItem.target = self
-        secMenuBarItem.state = settings.showSecondaryMenuBar ? .on : .off
-        menu.addItem(secMenuBarItem)
-
-        if !DockSettings.effectiveIsSandboxed && !DockSettings.effectiveIsAppStoreBuild {
-            let reserveSpaceItem = NSMenuItem(
-                title: L10n.reserveDockSpaceForWindows,
-                action: #selector(toggleReserveDockSpace),
-                keyEquivalent: ""
-            )
-            reserveSpaceItem.target = self
-            reserveSpaceItem.state = settings.reserveDockSpaceForWindows ? .on : .off
-            reserveSpaceItem.isEnabled = (settings.visibilityMode == .alwaysVisible)
-            menu.addItem(reserveSpaceItem)
+        teleportItem.target = self
+        if let cur = NSImage(systemSymbolName: "cursorarrow.motionlines", accessibilityDescription: nil) {
+            cur.isTemplate = true
+            teleportItem.image = cur
         }
+        menu.addItem(teleportItem)
+
+        let moveWinItem = NSMenuItem(
+            title: "Envoyer la fenêtre sur l'autre écran (\(settings.moveWindowHotkey.displayString))",
+            action: #selector(onMoveWindowMenu),
+            keyEquivalent: ""
+        )
+        moveWinItem.target = self
+        if let mv = NSImage(systemSymbolName: "rectangle.portrait.and.arrow.right", accessibilityDescription: nil) {
+            mv.isTemplate = true
+            moveWinItem.image = mv
+        }
+        menu.addItem(moveWinItem)
+
+        let snapParent = NSMenuItem(title: "Disposition des fenêtres", action: nil, keyEquivalent: "")
+        if let gridImg = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil) {
+            gridImg.isTemplate = true
+            snapParent.image = gridImg
+        }
+        let snapMenu = NSMenu(title: "Disposition des fenêtres")
+        let menuGroups: [[WindowSnapAction]] = [
+            [.leftHalf, .rightHalf, .maximize, .center],
+            [.firstThird, .centerThird, .lastThird, .firstTwoThirds, .lastTwoThirds],
+            [.topHalf, .bottomHalf, .topLeft, .topRight, .bottomLeft, .bottomRight],
+            [.almostMaximize, .restore]
+        ]
+        for (gIdx, group) in menuGroups.enumerated() {
+            if gIdx > 0 { snapMenu.addItem(.separator()) }
+            for action in group {
+                let hk = settings.windowSnapHotkey(for: action)?.displayString ?? ""
+                let title = hk.isEmpty ? action.titleFR : "\(action.titleFR)  (\(hk))"
+                let mi = NSMenuItem(title: title, action: #selector(onWindowSnapMenu(_:)), keyEquivalent: "")
+                mi.target = self
+                mi.representedObject = action.rawValue
+                if let img = NSImage(systemSymbolName: action.sfSymbol, accessibilityDescription: nil) {
+                    img.isTemplate = true
+                    mi.image = img
+                }
+                snapMenu.addItem(mi)
+            }
+        }
+        snapParent.submenu = snapMenu
+        menu.addItem(snapParent)
 
         menu.addItem(.separator())
 
-        // Visibility Mode Radio Group
-        let autoHideModeItem = NSMenuItem(
-            title: L10n.modeAutoHide,
-            action: #selector(selectModeAutoHide),
-            keyEquivalent: ""
-        )
-        autoHideModeItem.target = self
-        autoHideModeItem.state = (settings.visibilityMode == .autoHide) ? .on : .off
-        menu.addItem(autoHideModeItem)
-
-        let smartAutoHideModeItem = NSMenuItem(
-            title: L10n.modeSmartAutoHide,
-            action: #selector(selectModeSmartAutoHide),
-            keyEquivalent: ""
-        )
-        smartAutoHideModeItem.target = self
-        smartAutoHideModeItem.state = (settings.visibilityMode == .smartAutoHide) ? .on : .off
-        menu.addItem(smartAutoHideModeItem)
-
-        let fixedModeItem = NSMenuItem(
-            title: L10n.modeAlwaysVisible,
-            action: #selector(selectModeAlwaysVisible),
-            keyEquivalent: ""
-        )
-        fixedModeItem.target = self
-        fixedModeItem.state = (settings.visibilityMode == .alwaysVisible) ? .on : .off
-        menu.addItem(fixedModeItem)
-
-        if settings.visibilityMode == .autoHide || settings.visibilityMode == .smartAutoHide {
-            let hintItem = NSMenuItem(
-                title: L10n.showHintPill,
-                action: #selector(toggleHintPill),
-                keyEquivalent: ""
-            )
-            hintItem.target = self
-            hintItem.state = settings.showHiddenHintPill ? .on : .off
-            menu.addItem(hintItem)
-
-            let respSubmenu = NSMenu()
-            let respOptions: [(String, AutoHideResponsiveness)] = [
-                (L10n.respFast, .fast),
-                (L10n.respBalanced, .balanced),
-                (L10n.respRelaxed, .relaxed)
-            ]
-            for (title, val) in respOptions {
-                let rItem = NSMenuItem(title: title, action: #selector(selectResponsiveness(_:)), keyEquivalent: "")
-                rItem.target = self
-                rItem.representedObject = val.rawValue
-                rItem.state = (settings.responsiveness == val) ? .on : .off
-                respSubmenu.addItem(rItem)
-            }
-            let respParent = NSMenuItem(title: L10n.responsivenessMenu, action: nil, keyEquivalent: "")
-            respParent.submenu = respSubmenu
-            menu.addItem(respParent)
-        }
-
-        menu.addItem(.separator())
-
-        let skipPrimaryItem = NSMenuItem(
-            title: L10n.skipPrimaryDisplay,
-            action: #selector(toggleSkipPrimary),
-            keyEquivalent: ""
-        )
-        skipPrimaryItem.target = self
-        skipPrimaryItem.state = settings.skipPrimaryDisplay ? .on : .off
-        menu.addItem(skipPrimaryItem)
-
-        let replaceNativeItem = NSMenuItem(
-            title: L10n.hideNativeDock,
-            action: #selector(toggleNativeDockAutohide),
-            keyEquivalent: ""
-        )
-        replaceNativeItem.target = self
-        replaceNativeItem.state = nativeAutohide ? .on : .off
-        menu.addItem(replaceNativeItem)
-
-        let avoidOverlapItem = NSMenuItem(
-            title: L10n.avoidOverlap,
-            action: #selector(toggleAvoidOverlap),
-            keyEquivalent: ""
-        )
-        avoidOverlapItem.target = self
-        avoidOverlapItem.state = settings.avoidNativeDockOverlap ? .on : .off
-        menu.addItem(avoidOverlapItem)
-
-        let fullScreenItem = NSMenuItem(
-            title: L10n.keepOverFullScreen,
-            action: #selector(toggleFullScreen),
-            keyEquivalent: ""
-        )
-        fullScreenItem.target = self
-        fullScreenItem.state = settings.showOverFullScreen ? .on : .off
-        menu.addItem(fullScreenItem)
-
-        let hoverItem = NSMenuItem(
-            title: L10n.hoverMagnification,
-            action: #selector(toggleHoverMagnification),
-            keyEquivalent: ""
-        )
-        hoverItem.target = self
-        hoverItem.state = settings.hoverMagnification ? .on : .off
-        menu.addItem(hoverItem)
-
-        let unpinnedItem = NSMenuItem(
-            title: L10n.showUnpinnedApps,
-            action: #selector(toggleShowUnpinned),
-            keyEquivalent: ""
-        )
-        unpinnedItem.target = self
-        unpinnedItem.state = settings.showRunningUnpinned ? .on : .off
-        menu.addItem(unpinnedItem)
-
-        menu.addItem(.separator())
-
-        // Icon Size Submenu
-        let sizeSubmenu = NSMenu()
-        let sizes: [(String, CGFloat)] = [
-            (L10n.sizeCompact, 28),
-            (L10n.sizeDefault, 36),
-            (L10n.sizeMedium, 44),
-            (L10n.sizeLarge, 52)
-        ]
-        var matchedPreset = false
-        for (title, val) in sizes {
-            let item = NSMenuItem(title: title, action: #selector(selectIconSize(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = val
-            let isMatch = abs(settings.iconSize - val) < 1
-            if isMatch { matchedPreset = true }
-            item.state = isMatch ? .on : .off
-            sizeSubmenu.addItem(item)
-        }
-        if let nativePts = DockSettings.readNativeTileSize(),
-           !sizes.contains(where: { abs(CGFloat(nativePts) - $0.1) < 1 }) || !matchedPreset {
-            let customPts = !matchedPreset ? settings.iconSize : CGFloat(nativePts)
-            sizeSubmenu.addItem(.separator())
-            let sysItem = NSMenuItem(
-                title: L10n.sizeSystemDock(Int(round(customPts))),
-                action: #selector(selectIconSize(_:)),
-                keyEquivalent: ""
-            )
-            sysItem.target = self
-            sysItem.representedObject = customPts
-            sysItem.state = !matchedPreset ? .on : .off
-            sizeSubmenu.addItem(sysItem)
-        }
-        let sizeParent = NSMenuItem(title: L10n.iconSizeMenu, action: nil, keyEquivalent: "")
-        sizeParent.submenu = sizeSubmenu
-        menu.addItem(sizeParent)
-
-        // Position on Screen Submenu (System / Bottom / Left / Right)
-        let positionSubmenu = NSMenu()
-        let positionChoices: [(String, DockPositionPreference)] = [
-            (L10n.positionSystemAuto, .system),
-            (L10n.positionBottom, .bottom),
-            (L10n.positionLeft, .left),
-            (L10n.positionRight, .right)
-        ]
-        for (title, pos) in positionChoices {
-            let pItem = NSMenuItem(title: title, action: #selector(selectDockPosition(_:)), keyEquivalent: "")
-            pItem.target = self
-            pItem.representedObject = pos.rawValue
-            pItem.state = (settings.dockPosition == pos) ? .on : .off
-            positionSubmenu.addItem(pItem)
-        }
-        let positionParent = NSMenuItem(title: L10n.positionMenu, action: nil, keyEquivalent: "")
-        positionParent.submenu = positionSubmenu
-        menu.addItem(positionParent)
-
-        // Appearance Submenu (System / Light / Dark)
-        let appearanceSubmenu = NSMenu()
-        let appearanceChoices: [(String, DockAppearanceMode)] = [
-            (L10n.appearanceSystemAuto, .system),
-            (L10n.appearanceLight, .light),
-            (L10n.appearanceDark, .dark)
-        ]
-        for (title, mode) in appearanceChoices {
-            let apItem = NSMenuItem(title: title, action: #selector(selectAppearanceMode(_:)), keyEquivalent: "")
-            apItem.target = self
-            apItem.representedObject = mode.rawValue
-            apItem.state = (settings.appearanceMode == mode) ? .on : .off
-            appearanceSubmenu.addItem(apItem)
-        }
-        let appearanceParent = NSMenuItem(title: L10n.appearanceMenu, action: nil, keyEquivalent: "")
-        appearanceParent.submenu = appearanceSubmenu
-        menu.addItem(appearanceParent)
-
-        // Folder Stack Style Submenu
-        let stackStyleSubmenu = NSMenu()
-        let stackChoices: [(String, FolderStackStylePreference)] = [
-            (L10n.stackStyleDockDefault, .dockDefault),
-            (L10n.stackStyleFan, .fan),
-            (L10n.stackStyleGrid, .grid),
-            (L10n.stackStyleList, .list)
-        ]
-        for (title, pref) in stackChoices {
-            let stItem = NSMenuItem(title: title, action: #selector(selectFolderStackStyle(_:)), keyEquivalent: "")
-            stItem.target = self
-            stItem.representedObject = pref.rawValue
-            stItem.state = (settings.folderStackStyle == pref) ? .on : .off
-            stackStyleSubmenu.addItem(stItem)
-        }
-        let stackStyleParent = NSMenuItem(title: L10n.stackStyleMenu, action: nil, keyEquivalent: "")
-        stackStyleParent.submenu = stackStyleSubmenu
-        menu.addItem(stackStyleParent)
-
-        // Displays Submenu (each display can be toggled and given its own Bottom/Left/Right Dock edge)
-        let screensSubmenu = NSMenu()
-        let screens = NSScreen.screens
-        let allFrames = screens.map { $0.frame }
-        for (idx, screen) in screens.enumerated() {
-            let w = Int(screen.frame.width)
-            let h = Int(screen.frame.height)
-            let primaryTag = settings.isPrimaryDisplay(screen) ? ", \(L10n.primaryBadge)" : ""
-            let hasBelow = DockLayoutMath.hasMonitorDirectlyBelow(targetFrame: screen.frame, among: allFrames)
-            let hasAbove = DockLayoutMath.hasMonitorDirectlyAbove(targetFrame: screen.frame, among: allFrames)
-            let suffix: String
-            if hasBelow && !hasAbove {
-                suffix = " — \(w)×\(h) (\(L10n.rowUpper)\(primaryTag))"
-            } else if hasAbove && !hasBelow {
-                suffix = " — \(w)×\(h) (\(L10n.rowLower)\(primaryTag))"
-            } else {
-                suffix = primaryTag.isEmpty ? " — \(w)×\(h)" : " — \(w)×\(h) (\(L10n.primaryBadge))"
-            }
-            let overrideEdge = settings.dockPositionOverride(for: screen, among: screens)
-            let edgeBadge = overrideEdge.map { " [\(L10n.localizedEdgeName($0))]" } ?? ""
-            let title = "\(idx + 1). \(screen.localizedName)\(suffix)\(edgeBadge)"
-            let sItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            sItem.state = settings.isScreenEnabled(screen) ? .on : .off
-
-            let perScreenSub = NSMenu()
-            perScreenSub.autoenablesItems = false
-            let enableItem = NSMenuItem(title: L10n.showDockOnDisplay, action: #selector(toggleScreenEnabled(_:)), keyEquivalent: "")
-            enableItem.target = self
-            enableItem.representedObject = screen
-            enableItem.state = settings.isScreenEnabled(screen) ? .on : .off
-            perScreenSub.addItem(enableItem)
-            perScreenSub.addItem(.separator())
-
-            let edgeChoices: [(String, DockScreenEdge?)] = [
-                (L10n.positionFollowGlobal, nil),
-                (L10n.positionBottom, .bottom),
-                (L10n.positionLeft, .left),
-                (L10n.positionRight, .right)
-            ]
-            for (choiceTitle, choiceEdge) in edgeChoices {
-                let eItem = NSMenuItem(title: choiceTitle, action: #selector(selectPerScreenDockPosition(_:)), keyEquivalent: "")
-                eItem.target = self
-                eItem.representedObject = PerScreenEdgeSelection(screen: screen, edge: choiceEdge)
-                eItem.state = (overrideEdge == choiceEdge) ? .on : .off
-                eItem.isEnabled = settings.isScreenEnabled(screen)
-                perScreenSub.addItem(eItem)
-            }
-            sItem.submenu = perScreenSub
-            screensSubmenu.addItem(sItem)
-        }
-        let screensParent = NSMenuItem(title: L10n.activeScreensMenu(screens.count), action: nil, keyEquivalent: "")
-        screensParent.submenu = screensSubmenu
-        menu.addItem(screensParent)
-
-        // Language Submenu
-        let langSubmenu = NSMenu()
-        let autoTitle = L10n.languageSystemAuto(L10n.systemDetectedLanguage.nativeDisplayName)
-        let autoItem = NSMenuItem(title: autoTitle, action: #selector(selectAppLanguage(_:)), keyEquivalent: "")
-        autoItem.target = self
-        autoItem.representedObject = AppLanguage.system.rawValue
-        autoItem.state = (settings.appLanguage == .system) ? .on : .off
-        langSubmenu.addItem(autoItem)
-        langSubmenu.addItem(.separator())
-
-        for lang in AppLanguage.allCases where lang != .system {
-            let lItem = NSMenuItem(title: lang.nativeDisplayName, action: #selector(selectAppLanguage(_:)), keyEquivalent: "")
-            lItem.target = self
-            lItem.representedObject = lang.rawValue
-            lItem.state = (settings.appLanguage == lang) ? .on : .off
-            langSubmenu.addItem(lItem)
-        }
-        let langParent = NSMenuItem(title: L10n.languageMenu, action: nil, keyEquivalent: "")
-        langParent.submenu = langSubmenu
-        menu.addItem(langParent)
-
-        menu.addItem(.separator())
-
-        if DockSettings.effectiveIsSandboxed {
-            let authorizeItem = NSMenuItem(
-                title: L10n.authorizeNativeDockSync,
-                action: #selector(authorizeNativeDockSync),
-                keyEquivalent: ""
-            )
-            authorizeItem.target = self
-            if let icon = NSImage(systemSymbolName: "folder.badge.gearshape", accessibilityDescription: nil) {
-                icon.isTemplate = true
-                authorizeItem.image = icon
-            }
-            menu.addItem(authorizeItem)
-        }
-
-        let reloadItem = NSMenuItem(title: L10n.syncNow, action: #selector(reloadNow), keyEquivalent: includeShortcuts ? "r" : "")
+        let reloadItem = NSMenuItem(title: "Synchroniser les icônes", action: #selector(reloadNow), keyEquivalent: includeShortcuts ? "r" : "")
         reloadItem.target = self
+        if let syncImg = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil) {
+            syncImg.isTemplate = true
+            reloadItem.image = syncImg
+        }
         menu.addItem(reloadItem)
 
-        let loginStatus = settings.launchAtLogin
-        let loginTitle = settings.launchAtLoginRequiresApproval
-            ? "\(L10n.launchAtLogin)\(L10n.loginItemRequiresApprovalBadge)"
-            : L10n.launchAtLogin
-        let loginItem = NSMenuItem(title: loginTitle, action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
-        loginItem.target = self
-        loginItem.state = loginStatus ? .on : .off
-        menu.addItem(loginItem)
-
-        if !DockSettings.effectiveIsAppStoreBuild {
-            let checkUpdatesItem = NSMenuItem(title: L10n.checkForUpdates, action: #selector(checkUpdatesNow), keyEquivalent: "")
-            checkUpdatesItem.target = self
-            if let badge = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil) {
-                badge.isTemplate = true
-                checkUpdatesItem.image = badge
-            }
-            menu.addItem(checkUpdatesItem)
-
-            let autoUpdatesItem = NSMenuItem(title: L10n.autoCheckUpdates, action: #selector(toggleAutoCheckUpdates), keyEquivalent: "")
-            autoUpdatesItem.target = self
-            autoUpdatesItem.state = settings.autoCheckUpdates ? .on : .off
-            menu.addItem(autoUpdatesItem)
-        }
-
-        menu.addItem(.separator())
-
-        let feedbackItem = NSMenuItem(title: L10n.suggestImprovement, action: #selector(openFeedbackPage), keyEquivalent: "")
-        feedbackItem.target = self
-        if let bulb = NSImage(systemSymbolName: "lightbulb", accessibilityDescription: nil) {
-            bulb.isTemplate = true
-            feedbackItem.image = bulb
-        }
-        menu.addItem(feedbackItem)
-
-        if !DockSettings.effectiveIsAppStoreBuild {
-            let coffeeItem = NSMenuItem(title: L10n.buyMeACoffee, action: #selector(openBuyMeACoffee), keyEquivalent: "")
-            coffeeItem.target = self
-            if let cup = NSImage(systemSymbolName: "cup.and.saucer", accessibilityDescription: nil) {
-                cup.isTemplate = true
-                coffeeItem.image = cup
-            }
-            menu.addItem(coffeeItem)
-        }
-
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(title: L10n.quitApp, action: #selector(quitApp), keyEquivalent: includeShortcuts ? "q" : "")
+        let quitItem = NSMenuItem(title: "Quitter SuperDock", action: #selector(quitApp), keyEquivalent: includeShortcuts ? "q" : "")
         quitItem.target = self
         menu.addItem(quitItem)
     }
@@ -547,6 +228,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openPreferencesWindow(_ sender: Any? = nil) {
         PreferencesWindowController.shared.showWindow()
+    }
+
+    @objc private func handleExternalSettingsReload(_ sender: Any? = nil) {
+        UserDefaults.standard.synchronize()
+        CursorPortalController.shared.reloadHotkeys()
+        CursorPortalController.shared.syncEdgePortalMonitor()
+        WindowSnapperController.shared.reloadHotkeys()
+        WindowSnapperController.shared.syncLinkedResizeMonitor()
+        MultiScreenController.shared.refreshAll(forceLayout: true)
+        PreferencesWindowController.shared.refreshIfVisible()
+    }
+
+    @objc private func onWindowSnapMenu(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String,
+           let action = WindowSnapAction(rawValue: raw) {
+            WindowSnapperController.shared.perform(action)
+        }
+    }
+
+    @objc private func onTeleportCursorMenu() {
+        CursorPortalController.shared.teleportCursorToNextScreen()
+    }
+
+    @objc private func onMoveWindowMenu() {
+        WindowManagerEngine.moveFrontmostWindowToNextScreen()
     }
 
     @objc private func toggleSecondaryMenuBar() {

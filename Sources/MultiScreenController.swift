@@ -719,7 +719,7 @@ final class MultiScreenController {
                 let inTrigger = panel.triggerZone(on: screen, hasScreenBelow: plan.hasBelow).contains(mousePos)
 
                 if panel.isRevealed {
-                    if !inKeepAlive && !panel.hasActivePopup {
+                    if !inKeepAlive && !panel.hasActivePopup && !WindowPreviewController.shared.isPointerInsidePanel {
                         scheduleHideIfNeeded(for: key, screen: screen, panel: panel)
                     }
                 } else if inTrigger {
@@ -772,7 +772,7 @@ final class MultiScreenController {
                 revealWorkItems[key]?.cancel()
                 revealWorkItems.removeValue(forKey: key)
 
-                let insideKeepAlive = panel.keepAliveZone(on: screen).contains(mousePos) || panel.hasActivePopup
+                let insideKeepAlive = panel.keepAliveZone(on: screen).contains(mousePos) || panel.hasActivePopup || WindowPreviewController.shared.isPointerInsidePanel
                 if insideKeepAlive {
                     if let pendingHide = hideWorkItems[key] {
                         pendingHide.cancel()
@@ -833,7 +833,7 @@ final class MultiScreenController {
             guard self.isScreenAutoHiding(key: key) else { return }
 
             let currentMouse = NSEvent.mouseLocation
-            if panel.keepAliveZone(on: screen).contains(currentMouse) || panel.hasActivePopup {
+            if panel.keepAliveZone(on: screen).contains(currentMouse) || panel.hasActivePopup || WindowPreviewController.shared.isPointerInsidePanel {
                 return
             }
 

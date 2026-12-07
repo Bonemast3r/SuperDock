@@ -521,11 +521,13 @@ final class DockTileView: NSView {
         }
         animateClickBounce()
         HoverBubbleController.shared.hide()
+        WindowPreviewController.shared.hideImmediately()
         activateItem(withModifiers: event.modifierFlags)
     }
 
     override func rightMouseDown(with event: NSEvent) {
         HoverBubbleController.shared.hide()
+        WindowPreviewController.shared.hideImmediately()
         FolderStackController.shared.dismiss(animated: false)
         let barPanel = window as? DockBarPanel
         barPanel?.isContextMenuOpen = true
@@ -541,9 +543,16 @@ final class DockTileView: NSView {
             .intersection(.deviceIndependentFlagsMask)
             .subtracting([.capsLock, .numericPad, .function])
 
+        let clickedScreen = (window as? DockBarPanel)?.assignedScreen
+
         switch item.kind {
         case .finder:
             openFinder(withModifiers: cleanMods)
+            if DockSettings.shared.openClickedAppOnDockScreen, let targetScreen = clickedScreen {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                    WindowManagerEngine.bringApplicationToScreen(bundleID: "com.apple.finder", url: nil, targetScreen: targetScreen)
+                }
+            }
 
         case .application(let bundleID, let url):
             let running = DockModelReader.findRunningApplication(bundleID: bundleID, url: url)
@@ -578,14 +587,20 @@ final class DockTileView: NSView {
                 config.createsNewApplicationInstance = false
                 config.hidesOthers = hidesOthers
                 NSWorkspace.shared.openApplication(at: targetURL, configuration: config) { [weak running] _, err in
-                    guard err != nil else { return }
                     DispatchQueue.main.async {
-                        if let running = running, !running.isTerminated {
-                            running.unhide()
-                            _ = running.activate(options: [.activateAllWindows])
-                        } else if !FileManager.default.fileExists(atPath: url.path) {
-                            DockModelReader.shared.reloadPlistCache()
-                            MultiScreenController.shared.refreshAll(forceLayout: true)
+                        if err != nil {
+                            if let running = running, !running.isTerminated {
+                                running.unhide()
+                                _ = running.activate(options: [.activateAllWindows])
+                            } else if !FileManager.default.fileExists(atPath: url.path) {
+                                DockModelReader.shared.reloadPlistCache()
+                                MultiScreenController.shared.refreshAll(forceLayout: true)
+                            }
+                        }
+                        if DockSettings.shared.openClickedAppOnDockScreen, let targetScreen = clickedScreen {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                                WindowManagerEngine.bringApplicationToScreen(bundleID: bundleID, url: url, targetScreen: targetScreen)
+                            }
                         }
                     }
                 }
@@ -2466,9 +2481,18 @@ final class DockBarPanel: NSPanel {
            case .tile(let hoveredTile) = renderedElements[hIdx] {
             let rectInWin = slidingContainer.convert(hoveredTile.liveIconFrameInSuperview, to: nil)
             let screenRect = convertToScreen(rectInWin)
-            HoverBubbleController.shared.show(text: hoveredTile.item.label, above: screenRect, on: screen, edge: currentEdge)
+            let previewOwnsHover = WindowPreviewController.shared.handleTileHover(
+                item: hoveredTile.item,
+                anchorRect: screenRect,
+                screen: screen,
+                edge: currentEdge
+            )
+            if !previewOwnsHover {
+                HoverBubbleController.shared.show(text: hoveredTile.item.label, above: screenRect, on: screen, edge: currentEdge)
+            }
         } else {
             HoverBubbleController.shared.hide()
+            WindowPreviewController.shared.handleBarHoverExit()
         }
     }
 
@@ -2533,6 +2557,7 @@ final class DockBarPanel: NSPanel {
         lastCursorXInContainer = nil
         renderCurrentWaveFrame()
         HoverBubbleController.shared.hide()
+        WindowPreviewController.shared.hideImmediately()
 
         let hiddenOrigin = hiddenSlidingOrigin()
 

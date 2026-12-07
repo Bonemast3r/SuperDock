@@ -107,8 +107,8 @@ struct ScreenIdentityDescriptor: Equatable {
 final class DockSettings {
     static let shared = DockSettings()
 
-    static let bundleIdentifier = "io.github.fgomsan.MultiScreenDock"
-    static let launchAgentLabel = "io.github.fgomsan.multiscreendock"
+    static let bundleIdentifier = "com.romainsamson.SuperDock"
+    static let launchAgentLabel = "com.romainsamson.superdock"
 
     #if APP_STORE
     static let isAppStoreBuild = true
@@ -155,6 +155,22 @@ final class DockSettings {
         static let reserveDockSpaceForWindows = "reserveDockSpaceForWindows"
         static let dockPlistBookmarkData = "dockPlistBookmarkData"
         static let didMigrateFullScreenDefaultV143 = "didMigrateFullScreenDefaultV143"
+        static let windowPreviewsEnabled = "windowPreviewsEnabled"
+        static let cursorTeleportEnabled = "cursorTeleportEnabled"
+        static let cursorTeleportShowHalo = "cursorTeleportShowHalo"
+        static let cursorFollowsWindowAction = "cursorFollowsWindowAction"
+        static let moveWindowHotkeyEnabled = "moveWindowHotkeyEnabled"
+        static let cursorTeleportHotkey = "cursorTeleportHotkey"
+        static let moveWindowHotkey = "moveWindowHotkey"
+        static let openClickedAppOnDockScreen = "openClickedAppOnDockScreen"
+        static let edgePortalEnabled = "edgePortalEnabled"
+        static let windowSnapEnabled = "windowSnapEnabled"
+        static let windowSnapGap = "windowSnapGap"
+        static let windowSnapRespectDock = "windowSnapRespectDock"
+        static let windowSnapCycleSizes = "windowSnapCycleSizes"
+        static let windowSnapShowOverlay = "windowSnapShowOverlay"
+        static let windowSnapHotkeys = "windowSnapHotkeys"
+        static let windowSnapLinkedResize = "windowSnapLinkedResize"
     }
 
     private static let appleDockDefaults = UserDefaults(suiteName: "com.apple.dock")
@@ -183,7 +199,20 @@ final class DockSettings {
             Keys.appearanceMode: DockAppearanceMode.system.rawValue,
             Keys.dockPosition: DockPositionPreference.system.rawValue,
             Keys.showSecondaryMenuBar: false,
-            Keys.reserveDockSpaceForWindows: false
+            Keys.reserveDockSpaceForWindows: false,
+            Keys.windowPreviewsEnabled: true,
+            Keys.cursorTeleportEnabled: true,
+            Keys.cursorTeleportShowHalo: true,
+            Keys.cursorFollowsWindowAction: true,
+            Keys.moveWindowHotkeyEnabled: true,
+            Keys.openClickedAppOnDockScreen: true,
+            Keys.edgePortalEnabled: true,
+            Keys.windowSnapEnabled: true,
+            Keys.windowSnapGap: 6.0,
+            Keys.windowSnapRespectDock: true,
+            Keys.windowSnapCycleSizes: true,
+            Keys.windowSnapShowOverlay: true,
+            Keys.windowSnapLinkedResize: true
         ])
         if !defaults.bool(forKey: Keys.didMigrateFullScreenDefaultV143) {
             defaults.set(true, forKey: Keys.didMigrateFullScreenDefaultV143)
@@ -219,6 +248,186 @@ final class DockSettings {
         }
         set {
             defaults.set(newValue.rawValue, forKey: Keys.visibilityMode)
+            onChange?()
+        }
+    }
+
+    // MARK: - SuperDock (Previews & Cursor Teleport)
+
+    var windowPreviewsEnabled: Bool {
+        get { defaults.bool(forKey: Keys.windowPreviewsEnabled) }
+        set {
+            defaults.set(newValue, forKey: Keys.windowPreviewsEnabled)
+            if !newValue { WindowPreviewController.shared.hideImmediately() }
+            onChange?()
+        }
+    }
+
+    var cursorTeleportEnabled: Bool {
+        get { defaults.bool(forKey: Keys.cursorTeleportEnabled) }
+        set {
+            defaults.set(newValue, forKey: Keys.cursorTeleportEnabled)
+            CursorPortalController.shared.reloadHotkeys()
+            onChange?()
+        }
+    }
+
+    var cursorTeleportShowHalo: Bool {
+        get { defaults.bool(forKey: Keys.cursorTeleportShowHalo) }
+        set {
+            defaults.set(newValue, forKey: Keys.cursorTeleportShowHalo)
+            onChange?()
+        }
+    }
+
+    var cursorFollowsWindowAction: Bool {
+        get { defaults.bool(forKey: Keys.cursorFollowsWindowAction) }
+        set {
+            defaults.set(newValue, forKey: Keys.cursorFollowsWindowAction)
+            onChange?()
+        }
+    }
+
+    var openClickedAppOnDockScreen: Bool {
+        get { defaults.bool(forKey: Keys.openClickedAppOnDockScreen) }
+        set {
+            defaults.set(newValue, forKey: Keys.openClickedAppOnDockScreen)
+            onChange?()
+        }
+    }
+
+    var edgePortalEnabled: Bool {
+        get { defaults.bool(forKey: Keys.edgePortalEnabled) }
+        set {
+            defaults.set(newValue, forKey: Keys.edgePortalEnabled)
+            CursorPortalController.shared.syncEdgePortalMonitor()
+            onChange?()
+        }
+    }
+
+    // MARK: - Mini-Rectangle (Window Snapping)
+
+    var windowSnapEnabled: Bool {
+        get { defaults.bool(forKey: Keys.windowSnapEnabled) }
+        set {
+            defaults.set(newValue, forKey: Keys.windowSnapEnabled)
+            WindowSnapperController.shared.reloadHotkeys()
+            onChange?()
+        }
+    }
+
+    var windowSnapGap: Double {
+        get { defaults.double(forKey: Keys.windowSnapGap) }
+        set {
+            defaults.set(max(0.0, min(24.0, newValue)), forKey: Keys.windowSnapGap)
+            onChange?()
+        }
+    }
+
+    var windowSnapRespectDock: Bool {
+        get { defaults.bool(forKey: Keys.windowSnapRespectDock) }
+        set {
+            defaults.set(newValue, forKey: Keys.windowSnapRespectDock)
+            onChange?()
+        }
+    }
+
+    var windowSnapCycleSizes: Bool {
+        get { defaults.bool(forKey: Keys.windowSnapCycleSizes) }
+        set {
+            defaults.set(newValue, forKey: Keys.windowSnapCycleSizes)
+            onChange?()
+        }
+    }
+
+    var windowSnapShowOverlay: Bool {
+        get { defaults.bool(forKey: Keys.windowSnapShowOverlay) }
+        set {
+            defaults.set(newValue, forKey: Keys.windowSnapShowOverlay)
+            onChange?()
+        }
+    }
+
+    var windowSnapLinkedResize: Bool {
+        get { defaults.bool(forKey: Keys.windowSnapLinkedResize) }
+        set {
+            defaults.set(newValue, forKey: Keys.windowSnapLinkedResize)
+            WindowSnapperController.shared.syncLinkedResizeMonitor()
+            onChange?()
+        }
+    }
+
+    private func loadCustomSnapHotkeys() -> [String: HotkeyCombo] {
+        guard let data = defaults.data(forKey: Keys.windowSnapHotkeys),
+              let decoded = try? JSONDecoder().decode([String: HotkeyCombo].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    func windowSnapHotkey(for action: WindowSnapAction) -> HotkeyCombo? {
+        let custom = loadCustomSnapHotkeys()
+        if let override = custom[action.rawValue] {
+            return override
+        }
+        return action.defaultHotkey
+    }
+
+    func setWindowSnapHotkey(_ combo: HotkeyCombo, for action: WindowSnapAction) {
+        var custom = loadCustomSnapHotkeys()
+        custom[action.rawValue] = combo
+        if let data = try? JSONEncoder().encode(custom) {
+            defaults.set(data, forKey: Keys.windowSnapHotkeys)
+        }
+        WindowSnapperController.shared.reloadHotkeys()
+        onChange?()
+    }
+
+    func resetWindowSnapHotkeys() {
+        defaults.removeObject(forKey: Keys.windowSnapHotkeys)
+        WindowSnapperController.shared.reloadHotkeys()
+        onChange?()
+    }
+
+    var moveWindowHotkeyEnabled: Bool {
+        get { defaults.bool(forKey: Keys.moveWindowHotkeyEnabled) }
+        set {
+            defaults.set(newValue, forKey: Keys.moveWindowHotkeyEnabled)
+            CursorPortalController.shared.reloadHotkeys()
+            onChange?()
+        }
+    }
+
+    var cursorTeleportHotkey: HotkeyCombo {
+        get {
+            if let data = defaults.data(forKey: Keys.cursorTeleportHotkey),
+               let combo = try? JSONDecoder().decode(HotkeyCombo.self, from: data) {
+                return combo
+            }
+            return .defaultCursorTeleport
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Keys.cursorTeleportHotkey)
+            }
+            CursorPortalController.shared.reloadHotkeys()
+            onChange?()
+        }
+    }
+
+    var moveWindowHotkey: HotkeyCombo {
+        get {
+            if let data = defaults.data(forKey: Keys.moveWindowHotkey),
+               let combo = try? JSONDecoder().decode(HotkeyCombo.self, from: data) {
+                return combo
+            }
+            return .defaultMoveWindow
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Keys.moveWindowHotkey)
+            }
+            CursorPortalController.shared.reloadHotkeys()
             onChange?()
         }
     }
