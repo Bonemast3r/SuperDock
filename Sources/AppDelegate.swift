@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusMenu = NSMenu()
     private var kvmStatusItem: NSStatusItem?
     private var kvmSwitchedToDP: Bool = false
+    var isSwitchedToOtherInput: Bool { kvmSwitchedToDP }
 
     private static let showPreferencesNotification = NSNotification.Name("com.romainsamson.SuperDock.showPreferences")
     private static let reloadSettingsNotification = NSNotification.Name("com.romainsamson.SuperDock.reloadSettings")
@@ -156,6 +157,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func setKVMSwitchedToDP(_ switched: Bool) {
         kvmSwitchedToDP = switched
         updateKVMStatusItemAppearance()
+        CursorPortalController.shared.syncCursorLock()
+    }
+
+    func handleDetectedExternalInputChange(isOtherInput: Bool) {
+        if isOtherInput && !kvmSwitchedToDP {
+            WindowManagerEngine.gatherAllWindowsToPrimary(switchInputToDisplayPort: false)
+            setKVMSwitchedToDP(true)
+        } else if !isOtherInput && kvmSwitchedToDP {
+            WindowManagerEngine.restoreGatheredWindowsToExternal(switchInputToUSBC: false)
+            setKVMSwitchedToDP(false)
+        }
     }
 
     private func updateKVMStatusItemAppearance() {
@@ -352,11 +364,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func onGatherToMacBookMenu() {
+        ExternalDisplayDDCController.shared.noteManualInputSwitch()
         WindowManagerEngine.gatherAllWindowsToPrimary(switchInputToDisplayPort: DockSettings.shared.gatherAlsoSwitchesToDP)
         setKVMSwitchedToDP(true)
     }
 
     @objc private func onRestoreExternalMenu() {
+        ExternalDisplayDDCController.shared.noteManualInputSwitch()
         WindowManagerEngine.restoreGatheredWindowsToExternal(switchInputToUSBC: true)
         setKVMSwitchedToDP(false)
     }

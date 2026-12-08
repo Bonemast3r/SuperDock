@@ -186,6 +186,8 @@ final class CursorPortalController {
     private var edgePortalMonitor: Any?
     private var localEdgePortalMonitor: Any?
     private var lastEdgePortalTime: CFAbsoluteTime = 0
+    private var cursorLockTap: CFMachPort?
+    private var cursorLockSource: CFRunLoopSource?
 
     private init() {}
 
@@ -204,11 +206,105 @@ final class CursorPortalController {
     func stop() {
         unregisterHotkeys()
         stopEdgePortalMonitor()
+        teardownCursorLockTap()
         if let handler = eventHandlerRef {
             RemoveEventHandler(handler)
             eventHandlerRef = nil
         }
         isStarted = false
+    }
+
+    func syncCursorLock() {
+        let shouldLock = (AppDelegate.shared?.isSwitchedToOtherInput == true)
+            && DockSettings.shared.lockCursorWhenSwitched
+            && NSScreen.screens.count > 1
+            && SuperDockPermissions.hasAccessibility
+
+        if shouldLock {
+            if cursorLockTap == nil {
+                installCursorLockTap()
+            }
+            clampCursorToPrimaryIfNeeded()
+        } else {
+            teardownCursorLockTap()
+        }
+    }
+
+    private func clampCursorToPrimaryIfNeeded() {
+        guard let primary = NSScreen.screens.first(where: { DockSettings.shared.isPrimaryDisplay($0) }) ?? NSScreen.screens.first else { return }
+        let primaryCG = WindowManagerEngine.appKitRectToCG(primary.frame)
+        let mouseCG = WindowManagerEngine.appKitToCGPoint(NSEvent.mouseLocation)
+        if !primaryCG.contains(mouseCG) {
+            let clamped = CGPoint(
+                x: min(max(mouseCG.x, primaryCG.minX + 1), primaryCG.maxX - 2),
+                y: min(max(mouseCG.y, primaryCG.minY + 2), primaryCG.maxY - 2)
+            )
+            warpCursor(toCGPoint: clamped, showHalo: false)
+        }
+    }
+
+    private func installCursorLockTap() {
+        let mask: CGEventMask = (1 << CGEventType.mouseMoved.rawValue)
+            | (1 << CGEventType.leftMouseDragged.rawValue)
+            | (1 << CGEventType.rightMouseDragged.rawValue)
+            | (1 << CGEventType.otherMouseDragged.rawValue)
+
+        let callback: CGEventTapCallBack = { _, type, cgEvent, refcon in
+            guard let refcon = refcon else { return Unmanaged.passUnretained(cgEvent) }
+            let controller = Unmanaged<CursorPortalController>.fromOpaque(refcon).takeUnretainedValue()
+
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                if let tap = controller.cursorLockTap {
+                    CGEvent.tapEnable(tap: tap, enable: true)
+                }
+                return Unmanaged.passUnretained(cgEvent)
+            }
+
+            guard (AppDelegate.shared?.isSwitchedToOtherInput == true),
+                  DockSettings.shared.lockCursorWhenSwitched,
+                  let primary = NSScreen.screens.first(where: { DockSettings.shared.isPrimaryDisplay($0) }) ?? NSScreen.screens.first else {
+                return Unmanaged.passUnretained(cgEvent)
+            }
+
+            let primaryCG = WindowManagerEngine.appKitRectToCG(primary.frame)
+            let loc = cgEvent.location
+            if loc.x < primaryCG.minX || loc.x >= primaryCG.maxX || loc.y < primaryCG.minY + 1 || loc.y >= primaryCG.maxY {
+                let clamped = CGPoint(
+                    x: min(max(loc.x, primaryCG.minX + 1), primaryCG.maxX - 2),
+                    y: min(max(loc.y, primaryCG.minY + 2), primaryCG.maxY - 2)
+                )
+                cgEvent.location = clamped
+                CGWarpMouseCursorPosition(clamped)
+            }
+            return Unmanaged.passUnretained(cgEvent)
+        }
+
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: selfPtr
+        ) else { return }
+
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        cursorLockTap = tap
+        cursorLockSource = source
+    }
+
+    private func teardownCursorLockTap() {
+        if let tap = cursorLockTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+        }
+        if let source = cursorLockSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            cursorLockSource = nil
+        }
+        cursorLockTap = nil
     }
 
     func syncEdgePortalMonitor() {
@@ -245,6 +341,7 @@ final class CursorPortalController {
     ///   - In the center overlap directly above the MacBook: 100% natural straight-down macOS crossing (no jump!).
     ///   - On the blocked bottom-left / bottom-right overhangs of the ultrawide: smoothly portals to top-left / top-right of MacBook.
     private func checkBlockedEdgePortal() {
+        guard AppDelegate.shared?.isSwitchedToOtherInput != true else { return }
         let screens = NSScreen.screens
         guard screens.count > 1 else { return }
 
@@ -394,9 +491,11 @@ final class CursorPortalController {
                 } else if hkID.id == CursorPortalController.moveWindowHotkeyID {
                     WindowManagerEngine.moveFrontmostWindowToNextScreen()
                 } else if hkID.id == CursorPortalController.gatherWindowsHotkeyID {
+                    ExternalDisplayDDCController.shared.noteManualInputSwitch()
                     WindowManagerEngine.gatherAllWindowsToPrimary(switchInputToDisplayPort: DockSettings.shared.gatherAlsoSwitchesToDP)
                     AppDelegate.shared?.setKVMSwitchedToDP(true)
                 } else if hkID.id == CursorPortalController.returnToExternalHotkeyID {
+                    ExternalDisplayDDCController.shared.noteManualInputSwitch()
                     WindowManagerEngine.restoreGatheredWindowsToExternal(switchInputToUSBC: true)
                     AppDelegate.shared?.setKVMSwitchedToDP(false)
                 }

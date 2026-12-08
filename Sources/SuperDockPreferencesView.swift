@@ -37,6 +37,8 @@ final class SuperDockPrefsModel: ObservableObject {
     @Published var externalDisplayBrightness: Double
     @Published var gatherAlsoSwitchesToDP: Bool
     @Published var showKVMStatusBarButton: Bool
+    @Published var lockCursorWhenSwitched: Bool
+    @Published var autoDetectMonitorInput: Bool
     @Published var gatherWindowsHotkey: HotkeyCombo
     @Published var returnToExternalHotkey: HotkeyCombo
 
@@ -84,6 +86,8 @@ final class SuperDockPrefsModel: ObservableObject {
         externalDisplayBrightness = Double(s.externalDisplayBrightness)
         gatherAlsoSwitchesToDP = s.gatherAlsoSwitchesToDP
         showKVMStatusBarButton = s.showKVMStatusBarButton
+        lockCursorWhenSwitched = s.lockCursorWhenSwitched
+        autoDetectMonitorInput = s.autoDetectMonitorInput
         gatherWindowsHotkey = s.gatherWindowsHotkey
         returnToExternalHotkey = s.returnToExternalHotkey
 
@@ -128,6 +132,8 @@ final class SuperDockPrefsModel: ObservableObject {
         externalDisplayBrightness = Double(s.externalDisplayBrightness)
         gatherAlsoSwitchesToDP = s.gatherAlsoSwitchesToDP
         showKVMStatusBarButton = s.showKVMStatusBarButton
+        lockCursorWhenSwitched = s.lockCursorWhenSwitched
+        autoDetectMonitorInput = s.autoDetectMonitorInput
         gatherWindowsHotkey = s.gatherWindowsHotkey
         returnToExternalHotkey = s.returnToExternalHotkey
 
@@ -915,7 +921,9 @@ private struct ExternalDisplayDDCCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Button {
+                            ExternalDisplayDDCController.shared.noteManualInputSwitch()
                             WindowManagerEngine.gatherAllWindowsToPrimary(switchInputToDisplayPort: model.gatherAlsoSwitchesToDP)
+                            AppDelegate.shared?.setKVMSwitchedToDP(true)
                             model.refreshPermissionsAndScreens()
                         } label: {
                             Label("Tout ramener sur MacBook", systemImage: "laptopcomputer.and.arrow.down")
@@ -933,7 +941,9 @@ private struct ExternalDisplayDDCCard: View {
 
                     HStack(spacing: 8) {
                         Button {
+                            ExternalDisplayDDCController.shared.noteManualInputSwitch()
                             WindowManagerEngine.restoreGatheredWindowsToExternal(switchInputToUSBC: true)
+                            AppDelegate.shared?.setKVMSwitchedToDP(false)
                             model.refreshPermissionsAndScreens()
                         } label: {
                             Label(
@@ -965,6 +975,18 @@ private struct ExternalDisplayDDCCard: View {
                     .font(.system(size: 11.5))
                     .onChange(of: model.showKVMStatusBarButton) { _, val in
                         DockSettings.shared.showKVMStatusBarButton = val
+                    }
+
+                Toggle("Bloquer la souris sur le MacBook quand l'écran externe est sur PC", isOn: $model.lockCursorWhenSwitched)
+                    .font(.system(size: 11.5))
+                    .onChange(of: model.lockCursorWhenSwitched) { _, val in
+                        DockSettings.shared.lockCursorWhenSwitched = val
+                    }
+
+                Toggle("Détecter automatiquement le changement de source écran (DDC/CI)", isOn: $model.autoDetectMonitorInput)
+                    .font(.system(size: 11.5))
+                    .onChange(of: model.autoDetectMonitorInput) { _, val in
+                        DockSettings.shared.autoDetectMonitorInput = val
                     }
             }
         }

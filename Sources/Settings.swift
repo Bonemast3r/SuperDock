@@ -179,6 +179,8 @@ final class DockSettings {
         static let returnToExternalHotkey = "returnToExternalHotkey"
         static let gatherAlsoSwitchesToDP = "gatherAlsoSwitchesToDP"
         static let showKVMStatusBarButton = "showKVMStatusBarButton"
+        static let lockCursorWhenSwitched = "lockCursorWhenSwitched"
+        static let autoDetectMonitorInput = "autoDetectMonitorInput"
     }
 
     private static let appleDockDefaults = UserDefaults(suiteName: "com.apple.dock")
@@ -226,7 +228,9 @@ final class DockSettings {
             Keys.externalDisplayVolume: 50,
             Keys.externalDisplayBrightness: 70,
             Keys.gatherAlsoSwitchesToDP: true,
-            Keys.showKVMStatusBarButton: false
+            Keys.showKVMStatusBarButton: false,
+            Keys.lockCursorWhenSwitched: true,
+            Keys.autoDetectMonitorInput: true
         ])
         if !defaults.bool(forKey: Keys.didMigrateFullScreenDefaultV143) {
             defaults.set(true, forKey: Keys.didMigrateFullScreenDefaultV143)
@@ -419,6 +423,28 @@ final class DockSettings {
             defaults.set(newValue, forKey: Keys.showKVMStatusBarButton)
             DispatchQueue.main.async {
                 AppDelegate.shared?.syncKVMStatusItem()
+            }
+            onChange?()
+        }
+    }
+
+    var lockCursorWhenSwitched: Bool {
+        get { defaults.bool(forKey: Keys.lockCursorWhenSwitched) }
+        set {
+            defaults.set(newValue, forKey: Keys.lockCursorWhenSwitched)
+            DispatchQueue.main.async {
+                CursorPortalController.shared.syncCursorLock()
+            }
+            onChange?()
+        }
+    }
+
+    var autoDetectMonitorInput: Bool {
+        get { defaults.bool(forKey: Keys.autoDetectMonitorInput) }
+        set {
+            defaults.set(newValue, forKey: Keys.autoDetectMonitorInput)
+            DispatchQueue.main.async {
+                ExternalDisplayDDCController.shared.syncInputPolling()
             }
             onChange?()
         }

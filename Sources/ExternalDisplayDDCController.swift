@@ -17,9 +17,11 @@ private enum VCPCode: UInt8 {
 private final class Arm64DDCBridge {
     private typealias IOAVServiceCreateWithServiceFn = @convention(c) (CFAllocator?, io_service_t) -> Unmanaged<CFTypeRef>?
     private typealias IOAVServiceWriteI2CFn = @convention(c) (CFTypeRef, UInt32, UInt32, UnsafeMutableRawPointer, UInt32) -> IOReturn
+    private typealias IOAVServiceReadI2CFn = @convention(c) (CFTypeRef, UInt32, UInt32, UnsafeMutableRawPointer, UInt32) -> IOReturn
 
     private let createWithService: IOAVServiceCreateWithServiceFn?
     private let writeI2C: IOAVServiceWriteI2CFn?
+    private let readI2C: IOAVServiceReadI2CFn?
 
     private var cachedAVServices: [CFTypeRef] = []
 
@@ -35,9 +37,15 @@ private final class Arm64DDCBridge {
             } else {
                 writeI2C = nil
             }
+            if let sym = dlsym(handle, "IOAVServiceReadI2C") {
+                readI2C = unsafeBitCast(sym, to: IOAVServiceReadI2CFn.self)
+            } else {
+                readI2C = nil
+            }
         } else {
             createWithService = nil
             writeI2C = nil
+            readI2C = nil
         }
     }
 
@@ -106,6 +114,31 @@ private final class Arm64DDCBridge {
             }
         }
         return anyOK
+    }
+
+    /// Reads a VCP feature value from the first responding external display.
+    func readVCP(_ code: VCPCode) -> UInt16? {
+        guard let writeFn = writeI2C, let readFn = readI2C else { return nil }
+        if cachedAVServices.isEmpty {
+            _ = refreshExternalServices()
+        }
+        guard !cachedAVServices.isEmpty else { return nil }
+
+        var req: [UInt8] = [0x82, 0x01, code.rawValue, 0x00]
+        req[3] = 0x6E ^ 0x51 ^ req[0] ^ req[1] ^ req[2]
+
+        for avService in cachedAVServices {
+            var wBuf = req
+            guard writeFn(avService, 0x37, 0x51, &wBuf, UInt32(wBuf.count)) == kIOReturnSuccess else { continue }
+            usleep(60_000)
+            var resp = [UInt8](repeating: 0, count: 12)
+            guard readFn(avService, 0x37, 0x51, &resp, UInt32(resp.count)) == kIOReturnSuccess else { continue }
+            // Valid VCP Get Feature Reply: [0x51, 0x88, 0x02, result(0x00), vcpCode, type, maxHi, maxLo, curHi, curLo, chk]
+            if resp[0] == 0x51 && resp[2] == 0x02 && resp[3] == 0x00 && resp[4] == code.rawValue {
+                return (UInt16(resp[8]) << 8) | UInt16(resp[9])
+            }
+        }
+        return nil
     }
 }
 
@@ -278,6 +311,9 @@ final class ExternalDisplayDDCController {
     private var isMuted = false
     private var pendingVolumeWork: DispatchWorkItem?
     private var pendingBrightnessWork: DispatchWorkItem?
+    private var inputPollTimer: Timer?
+    private var lastManualSwitchTime: CFAbsoluteTime = 0
+    private var isPollingInFlight = false
 
     private(set) var detectedExternalDDCDisplays: Int = 0
 
@@ -301,17 +337,54 @@ final class ExternalDisplayDDCController {
             object: nil
         )
         syncMediaKeyTap()
+        syncInputPolling()
     }
 
     func stop() {
         teardownMediaKeyTap()
+        inputPollTimer?.invalidate()
+        inputPollTimer = nil
         NotificationCenter.default.removeObserver(self)
         isStarted = false
+    }
+
+    func noteManualInputSwitch() {
+        lastManualSwitchTime = CFAbsoluteTimeGetCurrent()
+    }
+
+    func syncInputPolling() {
+        inputPollTimer?.invalidate()
+        inputPollTimer = nil
+        guard DockSettings.shared.autoDetectMonitorInput, hasExternalScreen else { return }
+        inputPollTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
+            self?.pollExternalInputSource()
+        }
+    }
+
+    private func pollExternalInputSource() {
+        guard !isPollingInFlight else { return }
+        guard (CFAbsoluteTimeGetCurrent() - lastManualSwitchTime) > 3.5 else { return }
+        isPollingInFlight = true
+        ddcQueue.async { [weak self] in
+            defer {
+                DispatchQueue.main.async {
+                    self?.isPollingInFlight = false
+                }
+            }
+            guard let self = self, let val = self.bridge.readVCP(.inputSource) else { return }
+            // Philips 346B1C USB-C reports 0x3112 (or 0x0031 / 0x0012 / 0x001B on other models)
+            let isUSBC = (val == 0x3112 || val == 0x0031 || val == 0x0012 || val == 0x001B)
+            let isOtherKnownInput = !isUSBC && (val != 0x0000)
+            DispatchQueue.main.async {
+                AppDelegate.shared?.handleDetectedExternalInputChange(isOtherInput: isOtherKnownInput)
+            }
+        }
     }
 
     @objc private func handleScreenParametersChanged() {
         refreshDisplays()
         syncMediaKeyTap()
+        syncInputPolling()
     }
 
     func refreshDisplays() {
