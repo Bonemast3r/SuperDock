@@ -36,6 +36,7 @@ final class SuperDockPrefsModel: ObservableObject {
     @Published var externalDisplayVolume: Double
     @Published var externalDisplayBrightness: Double
     @Published var gatherAlsoSwitchesToDP: Bool
+    @Published var showKVMStatusBarButton: Bool
     @Published var gatherWindowsHotkey: HotkeyCombo
     @Published var returnToExternalHotkey: HotkeyCombo
 
@@ -82,6 +83,7 @@ final class SuperDockPrefsModel: ObservableObject {
         externalDisplayVolume = Double(s.externalDisplayVolume)
         externalDisplayBrightness = Double(s.externalDisplayBrightness)
         gatherAlsoSwitchesToDP = s.gatherAlsoSwitchesToDP
+        showKVMStatusBarButton = s.showKVMStatusBarButton
         gatherWindowsHotkey = s.gatherWindowsHotkey
         returnToExternalHotkey = s.returnToExternalHotkey
 
@@ -125,6 +127,7 @@ final class SuperDockPrefsModel: ObservableObject {
         externalDisplayVolume = Double(s.externalDisplayVolume)
         externalDisplayBrightness = Double(s.externalDisplayBrightness)
         gatherAlsoSwitchesToDP = s.gatherAlsoSwitchesToDP
+        showKVMStatusBarButton = s.showKVMStatusBarButton
         gatherWindowsHotkey = s.gatherWindowsHotkey
         returnToExternalHotkey = s.returnToExternalHotkey
 
@@ -956,6 +959,12 @@ private struct ExternalDisplayDDCCard: View {
                     .font(.system(size: 11.5))
                     .onChange(of: model.gatherAlsoSwitchesToDP) { _, val in
                         DockSettings.shared.gatherAlsoSwitchesToDP = val
+                    }
+
+                Toggle("Bouton interrupteur KVM dans la barre de menus (⌘-glisser pour placer)", isOn: $model.showKVMStatusBarButton)
+                    .font(.system(size: 11.5))
+                    .onChange(of: model.showKVMStatusBarButton) { _, val in
+                        DockSettings.shared.showKVMStatusBarButton = val
                     }
             }
         }

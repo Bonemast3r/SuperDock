@@ -5,6 +5,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var statusItem: NSStatusItem!
     private let statusMenu = NSMenu()
+    private var kvmStatusItem: NSStatusItem?
+    private var kvmSwitchedToDP: Bool = false
 
     private static let showPreferencesNotification = NSNotification.Name("com.romainsamson.SuperDock.showPreferences")
     private static let reloadSettingsNotification = NSNotification.Name("com.romainsamson.SuperDock.reloadSettings")
@@ -47,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         setupStatusItem()
+        syncKVMStatusItem()
         MultiScreenController.shared.start()
         CursorPortalController.shared.start()
         WindowSnapperController.shared.start()
@@ -126,6 +129,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusItem.menu = nil
         } else {
             PreferencesWindowController.shared.showWindow()
+        }
+    }
+
+    // MARK: - Optional 1-Click KVM Switch Menu Bar Button (DisplayPort ⇄ USB-C)
+
+    func syncKVMStatusItem() {
+        if DockSettings.shared.showKVMStatusBarButton {
+            if kvmStatusItem == nil {
+                let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+                item.autosaveName = "SuperDockKVMStatusItem"
+                if let btn = item.button {
+                    btn.target = self
+                    btn.action = #selector(onKVMStatusItemClicked(_:))
+                    btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
+                }
+                kvmStatusItem = item
+            }
+            updateKVMStatusItemAppearance()
+        } else if let existing = kvmStatusItem {
+            NSStatusBar.system.removeStatusItem(existing)
+            kvmStatusItem = nil
+        }
+    }
+
+    func setKVMSwitchedToDP(_ switched: Bool) {
+        kvmSwitchedToDP = switched
+        updateKVMStatusItemAppearance()
+    }
+
+    private func updateKVMStatusItemAppearance() {
+        guard let btn = kvmStatusItem?.button else { return }
+        let symbol = kvmSwitchedToDP ? "laptopcomputer" : "display"
+        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: "Bascule écran KVM") {
+            img.isTemplate = true
+            btn.image = img
+        }
+        btn.title = ""
+        btn.toolTip = kvmSwitchedToDP
+            ? "Écran sur DisplayPort (PC) — Clic : revenir sur MacBook (USB-C) • Clic droit : choix direct"
+            : "Écran sur MacBook (USB-C) — Clic : basculer vers DisplayPort (PC) • Clic droit : choix direct"
+    }
+
+    @objc private func onKVMStatusItemClicked(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || (event?.modifierFlags.contains(.control) == true) {
+            let menu = NSMenu(title: "KVM")
+            let dpItem = NSMenuItem(title: "Basculer vers DisplayPort (PC)", action: #selector(onGatherToMacBookMenu), keyEquivalent: "")
+            dpItem.target = self
+            let usbcItem = NSMenuItem(title: "Revenir sur MacBook (USB-C)", action: #selector(onRestoreExternalMenu), keyEquivalent: "")
+            usbcItem.target = self
+            menu.addItem(dpItem)
+            menu.addItem(usbcItem)
+            kvmStatusItem?.menu = menu
+            kvmStatusItem?.button?.performClick(nil)
+            kvmStatusItem?.menu = nil
+            return
+        }
+
+        if kvmSwitchedToDP {
+            onRestoreExternalMenu()
+        } else {
+            onGatherToMacBookMenu()
         }
     }
 
@@ -261,6 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func handleExternalSettingsReload(_ sender: Any? = nil) {
         UserDefaults.standard.synchronize()
+        syncKVMStatusItem()
         CursorPortalController.shared.reloadHotkeys()
         CursorPortalController.shared.syncEdgePortalMonitor()
         WindowSnapperController.shared.reloadHotkeys()
@@ -287,10 +353,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func onGatherToMacBookMenu() {
         WindowManagerEngine.gatherAllWindowsToPrimary(switchInputToDisplayPort: DockSettings.shared.gatherAlsoSwitchesToDP)
+        setKVMSwitchedToDP(true)
     }
 
     @objc private func onRestoreExternalMenu() {
         WindowManagerEngine.restoreGatheredWindowsToExternal(switchInputToUSBC: true)
+        setKVMSwitchedToDP(false)
     }
 
     @objc private func toggleSecondaryMenuBar() {

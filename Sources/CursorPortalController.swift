@@ -395,8 +395,10 @@ final class CursorPortalController {
                     WindowManagerEngine.moveFrontmostWindowToNextScreen()
                 } else if hkID.id == CursorPortalController.gatherWindowsHotkeyID {
                     WindowManagerEngine.gatherAllWindowsToPrimary(switchInputToDisplayPort: DockSettings.shared.gatherAlsoSwitchesToDP)
+                    AppDelegate.shared?.setKVMSwitchedToDP(true)
                 } else if hkID.id == CursorPortalController.returnToExternalHotkeyID {
                     WindowManagerEngine.restoreGatheredWindowsToExternal(switchInputToUSBC: true)
+                    AppDelegate.shared?.setKVMSwitchedToDP(false)
                 }
             }
             return noErr

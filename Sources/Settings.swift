@@ -178,6 +178,7 @@ final class DockSettings {
         static let gatherWindowsHotkey = "gatherWindowsHotkey"
         static let returnToExternalHotkey = "returnToExternalHotkey"
         static let gatherAlsoSwitchesToDP = "gatherAlsoSwitchesToDP"
+        static let showKVMStatusBarButton = "showKVMStatusBarButton"
     }
 
     private static let appleDockDefaults = UserDefaults(suiteName: "com.apple.dock")
@@ -224,7 +225,8 @@ final class DockSettings {
             Keys.externalBrightnessKeysEnabled: true,
             Keys.externalDisplayVolume: 50,
             Keys.externalDisplayBrightness: 70,
-            Keys.gatherAlsoSwitchesToDP: true
+            Keys.gatherAlsoSwitchesToDP: true,
+            Keys.showKVMStatusBarButton: false
         ])
         if !defaults.bool(forKey: Keys.didMigrateFullScreenDefaultV143) {
             defaults.set(true, forKey: Keys.didMigrateFullScreenDefaultV143)
@@ -407,6 +409,17 @@ final class DockSettings {
         get { defaults.bool(forKey: Keys.gatherAlsoSwitchesToDP) }
         set {
             defaults.set(newValue, forKey: Keys.gatherAlsoSwitchesToDP)
+            onChange?()
+        }
+    }
+
+    var showKVMStatusBarButton: Bool {
+        get { defaults.bool(forKey: Keys.showKVMStatusBarButton) }
+        set {
+            defaults.set(newValue, forKey: Keys.showKVMStatusBarButton)
+            DispatchQueue.main.async {
+                AppDelegate.shared?.syncKVMStatusItem()
+            }
             onChange?()
         }
     }
