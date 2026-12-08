@@ -391,21 +391,24 @@ final class ExternalDisplayDDCController {
         ddcQueue.asyncAfter(deadline: .now() + 0.02, execute: work)
     }
 
-    /// Switches external monitor input source via VESA MCCS VCP 0x60 (0x0F = DisplayPort 1, 0x11 = HDMI 1).
+    /// Switches external monitor input source via VESA MCCS VCP 0x60 (0x0F = DisplayPort 1).
     func switchExternalInputToDisplayPort() {
         ddcQueue.async { [weak self] in
             guard let self = self else { return }
             _ = self.bridge.refreshExternalServices()
-            _ = self.bridge.writeVCP(.inputSource, value: 0x0F)
+            _ = self.bridge.writeVCP(.inputSource, value: 0x000F)
         }
     }
 
-    /// Switches external monitor input source back to USB-C via VESA MCCS VCP 0x60 (0x1B = USB-C on Philips 346B1C).
+    /// Switches external monitor input source back to USB-C via VESA MCCS VCP 0x60.
+    /// Philips 346B1C reports `60(00 01 11 0F 21 2F 31)` and returns `0x3112` when USB-C is active.
     func switchExternalInputToUSBC() {
         ddcQueue.async { [weak self] in
             guard let self = self else { return }
             _ = self.bridge.refreshExternalServices()
-            _ = self.bridge.writeVCP(.inputSource, value: 0x1B)
+            _ = self.bridge.writeVCP(.inputSource, value: 0x0031)
+            usleep(80_000)
+            _ = self.bridge.writeVCP(.inputSource, value: 0x0012)
         }
     }
 

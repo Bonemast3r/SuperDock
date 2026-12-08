@@ -18,13 +18,13 @@ struct HotkeyCombo: Equatable, Codable {
     )
 
     static let defaultGatherWindows = HotkeyCombo(
-        keyCode: UInt32(kVK_ANSI_M),
-        carbonModifiers: UInt32(optionKey | cmdKey)
+        keyCode: UInt32(kVK_ANSI_D),
+        carbonModifiers: UInt32(controlKey | optionKey | cmdKey)
     )
 
     static let defaultReturnToExternal = HotkeyCombo(
         keyCode: UInt32(kVK_ANSI_U),
-        carbonModifiers: UInt32(optionKey | cmdKey)
+        carbonModifiers: UInt32(controlKey | optionKey | cmdKey)
     )
 
     static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
