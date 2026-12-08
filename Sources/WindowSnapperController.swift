@@ -191,6 +191,7 @@ final class WindowSnapperController {
     private var keyTapSource: CFRunLoopSource?
     private var throwAnchorPoint: CGPoint?
     private var throwFiredForHold: Bool = false
+    private let throwDot = ThrowOriginDotOverlay()
     private var linkedSession: LinkedResizeSession?
     private var lastDragSyncTime: CFAbsoluteTime = 0
     private var lastHoverProbeTime: CFAbsoluteTime = 0
@@ -329,6 +330,7 @@ final class WindowSnapperController {
         keyTap = nil
         throwAnchorPoint = nil
         throwFiredForHold = false
+        DispatchQueue.main.async { [weak self] in self?.throwDot.hide() }
     }
 
     private func handleTapEvent(type: CGEventType, cgEvent: CGEvent) -> Bool {
@@ -344,21 +346,31 @@ final class WindowSnapperController {
         if type == .flagsChanged {
             if isCtrlCmdOnly {
                 if throwAnchorPoint == nil {
-                    throwAnchorPoint = NSEvent.mouseLocation
+                    let pt = NSEvent.mouseLocation
+                    throwAnchorPoint = pt
                     throwFiredForHold = false
+                    DispatchQueue.main.async { [weak self] in
+                        self?.throwDot.show(atAppKitPoint: pt)
+                    }
                 }
             } else {
-                throwAnchorPoint = nil
-                throwFiredForHold = false
+                if throwAnchorPoint != nil {
+                    throwAnchorPoint = nil
+                    throwFiredForHold = false
+                    DispatchQueue.main.async { [weak self] in
+                        self?.throwDot.hide()
+                    }
+                }
             }
             return false
         }
 
         if type == .mouseMoved {
             guard isCtrlCmdOnly, let anchor = throwAnchorPoint, !throwFiredForHold else {
-                if !isCtrlCmdOnly {
+                if !isCtrlCmdOnly && throwAnchorPoint != nil {
                     throwAnchorPoint = nil
                     throwFiredForHold = false
+                    DispatchQueue.main.async { [weak self] in self?.throwDot.hide() }
                 }
                 return false
             }
@@ -375,6 +387,7 @@ final class WindowSnapperController {
                     action = dy > 0 ? .maximize : .center
                 }
                 DispatchQueue.main.async { [weak self] in
+                    self?.throwDot.hide()
                     self?.perform(action)
                 }
             }
@@ -384,6 +397,7 @@ final class WindowSnapperController {
         if type == .keyDown {
             // Reset mouse throw anchor if user presses a key while holding ⌃⌘
             throwFiredForHold = true
+            DispatchQueue.main.async { [weak self] in self?.throwDot.hide() }
 
             let keyCode = UInt32(cgEvent.getIntegerValueField(.keyboardEventKeycode))
             var carbonMods: UInt32 = 0
@@ -1017,6 +1031,69 @@ private final class SplitHandleOverlay {
             gripLayer?.backgroundColor = NSColor.white.withAlphaComponent(0.75).cgColor
         }
         CATransaction.commit()
+    }
+
+    func hide() {
+        guard let p = panel, p.isVisible else { return }
+        p.orderOut(nil)
+    }
+}
+
+// MARK: - Subtle Anchor Dot Overlay when holding ⌃⌘ (Window Throw)
+
+private final class ThrowOriginDotOverlay {
+    private var panel: NSPanel?
+
+    func show(atAppKitPoint pt: CGPoint) {
+        let size: CGFloat = 22
+        let rect = NSRect(x: round(pt.x - size / 2), y: round(pt.y - size / 2), width: size, height: size)
+
+        if let p = panel {
+            p.setFrameOrigin(rect.origin)
+            if !p.isVisible {
+                p.alphaValue = 1.0
+                p.orderFrontRegardless()
+            }
+            return
+        }
+
+        let p = NSPanel(
+            contentRect: rect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = false
+        p.ignoresMouseEvents = true
+        p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)))
+        p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        root.wantsLayer = true
+
+        // Outer translucent ring
+        let ring = CALayer()
+        ring.frame = CGRect(x: 2, y: 2, width: size - 4, height: size - 4)
+        ring.cornerRadius = (size - 4) / 2
+        ring.backgroundColor = NSColor(calibratedWhite: 0.14, alpha: 0.45).cgColor
+        ring.borderColor = NSColor.white.withAlphaComponent(0.75).cgColor
+        ring.borderWidth = 1.25
+
+        // Crisp center dot
+        let dotSize: CGFloat = 6
+        let dot = CALayer()
+        dot.frame = CGRect(x: (ring.frame.width - dotSize) / 2, y: (ring.frame.height - dotSize) / 2, width: dotSize, height: dotSize)
+        dot.cornerRadius = dotSize / 2
+        dot.backgroundColor = NSColor.white.withAlphaComponent(0.95).cgColor
+        ring.addSublayer(dot)
+
+        root.layer?.addSublayer(ring)
+        p.contentView = root
+        p.alphaValue = 1.0
+        p.orderFrontRegardless()
+        panel = p
     }
 
     func hide() {
