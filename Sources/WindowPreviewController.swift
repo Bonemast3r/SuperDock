@@ -220,7 +220,23 @@ enum WindowManagerEngine {
         return CGRect(origin: pt, size: sz)
     }
 
-    private static func setAXFrame(_ frameCG: CGRect, on element: AXUIElement) {
+    private static func setAXFrame(_ frameCG: CGRect, on element: AXUIElement, appElem: AXUIElement? = nil) {
+        let enhancedAttr = "AXEnhancedUserInterface" as CFString
+        var hadEnhanced = false
+        if let appElem = appElem, !NSWorkspace.shared.isVoiceOverEnabled {
+            var enhancedRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appElem, enhancedAttr, &enhancedRef) == .success,
+               (enhancedRef as? NSNumber)?.boolValue == true {
+                hadEnhanced = true
+                _ = AXUIElementSetAttributeValue(appElem, enhancedAttr, kCFBooleanFalse)
+            }
+        }
+        defer {
+            if hadEnhanced, let appElem = appElem {
+                _ = AXUIElementSetAttributeValue(appElem, enhancedAttr, kCFBooleanTrue)
+            }
+        }
+
         var pt = frameCG.origin
         var sz = frameCG.size
         if let posVal = AXValueCreate(.cgPoint, &pt) {
@@ -351,7 +367,8 @@ enum WindowManagerEngine {
     }
 
     /// Moves an app's focused/main window onto `targetScreen` if it is currently on another display.
-    static func bringApplicationToScreen(bundleID: String?, url: URL?, targetScreen: NSScreen) {
+    /// Retries briefly (up to ~1.3s) so newly launched, unhidden, or unminimized windows are caught on the very first click.
+    static func bringApplicationToScreen(bundleID: String?, url: URL?, targetScreen: NSScreen, attempt: Int = 0) {
         guard SuperDockPermissions.hasAccessibility, NSScreen.screens.count > 1 else { return }
         let running: NSRunningApplication?
         if let url = url {
@@ -361,7 +378,17 @@ enum WindowManagerEngine {
         } else {
             running = nil
         }
-        guard let app = running else { return }
+
+        let maxAttempts = 6
+        guard let app = running else {
+            if attempt < maxAttempts {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                    bringApplicationToScreen(bundleID: bundleID, url: url, targetScreen: targetScreen, attempt: attempt + 1)
+                }
+            }
+            return
+        }
+
         let pid = app.processIdentifier
         let appElem = AXUIElementCreateApplication(pid)
         var targetWin: AXUIElement?
@@ -372,7 +399,16 @@ enum WindowManagerEngine {
         } else if let first = axWindows(for: pid).first {
             targetWin = first.element
         }
-        guard let axWin = targetWin, let currentCG = axFrame(of: axWin) else { return }
+
+        guard let axWin = targetWin, let currentCG = axFrame(of: axWin), currentCG.width >= 60, currentCG.height >= 60 else {
+            if attempt < maxAttempts {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                    bringApplicationToScreen(bundleID: bundleID, url: url, targetScreen: targetScreen, attempt: attempt + 1)
+                }
+            }
+            return
+        }
+
         let currentScreen = screenContaining(cgRect: currentCG)
         if let cur = currentScreen, screenDisplayID(cur) == screenDisplayID(targetScreen) {
             return
@@ -416,7 +452,8 @@ enum WindowManagerEngine {
         newY = max(dstVisibleCG.minY + 6, min(newY, dstVisibleCG.maxY - newH - 6))
 
         let newFrameCG = CGRect(x: round(newX), y: round(newY), width: round(newW), height: round(newH))
-        setAXFrame(newFrameCG, on: axWin)
+        let appElem = AXUIElementCreateApplication(pid)
+        setAXFrame(newFrameCG, on: axWin, appElem: appElem)
         _ = AXUIElementPerformAction(axWin, kAXRaiseAction as CFString)
 
         if let app = NSRunningApplication(processIdentifier: pid) {
