@@ -408,16 +408,16 @@ final class WindowSnapperController {
 
     private func actionForThrowVector(dx: CGFloat, dy: CGFloat) -> WindowSnapAction? {
         let dist = hypot(dx, dy)
-        guard dist >= 26.0 else { return nil } // Return near center dot to cancel cleanly
+        guard dist >= 18.0 else { return nil } // Return near center dot to cancel cleanly
         // Angle in degrees: 0 = Right, 90 = Up, 180/-180 = Left, -90 = Down
         let deg = atan2(dy, dx) * 180.0 / .pi
-        if deg >= -25 && deg <= 25 { return .rightHalf }
-        if deg > 25 && deg < 65 { return .topRight }
-        if deg >= 65 && deg <= 115 { return .maximize }
-        if deg > 115 && deg < 155 { return .topLeft }
-        if deg >= 155 || deg <= -155 { return .leftHalf }
-        if deg > -155 && deg < -115 { return .bottomLeft }
-        if deg >= -115 && deg <= -65 { return .center }
+        if deg >= -22 && deg <= 22 { return .rightHalf }
+        if deg > 22 && deg < 52 { return .topRight }
+        if deg >= 52 && deg <= 128 { return .maximize }
+        if deg > 128 && deg < 158 { return .topLeft }
+        if deg >= 158 || deg <= -158 { return .leftHalf }
+        if deg > -158 && deg < -120 { return .bottomLeft }
+        if deg >= -120 && deg <= -60 { return .center }
         return .bottomRight
     }
 
