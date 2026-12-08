@@ -325,7 +325,9 @@ final class ExternalDisplayDDCController {
 
     func setExternalVolume(_ percent: Int, showHUD: Bool = false) {
         let clamped = max(0, min(100, percent))
-        isMuted = (clamped == 0)
+        let wasMuted = isMuted
+        let willMute = (clamped == 0)
+        isMuted = willMute
         DockSettings.shared.externalDisplayVolume = clamped
 
         if showHUD, let ext = firstExternalScreen() {
@@ -336,11 +338,22 @@ final class ExternalDisplayDDCController {
         pendingVolumeWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
-            _ = self.bridge.writeVCP(.audioMute, value: clamped == 0 ? 1 : 2)
-            _ = self.bridge.writeVCP(.audioVolume, value: UInt16(clamped))
+            // Many monitors (including Philips) drop a second DDC/CI packet sent < 45ms after the first.
+            // Only send VCP 0x8D (mute) on actual mute transitions, with a 50ms pause before VCP 0x62 (volume).
+            if willMute {
+                _ = self.bridge.writeVCP(.audioMute, value: 1)
+                usleep(50_000)
+                _ = self.bridge.writeVCP(.audioVolume, value: 0)
+            } else {
+                if wasMuted {
+                    _ = self.bridge.writeVCP(.audioMute, value: 2)
+                    usleep(50_000)
+                }
+                _ = self.bridge.writeVCP(.audioVolume, value: UInt16(clamped))
+            }
         }
         pendingVolumeWork = work
-        ddcQueue.asyncAfter(deadline: .now() + 0.02, execute: work)
+        ddcQueue.asyncAfter(deadline: .now() + 0.03, execute: work)
     }
 
     func toggleExternalMute(showHUD: Bool = true) {
@@ -354,6 +367,7 @@ final class ExternalDisplayDDCController {
             guard let self = self else { return }
             _ = self.bridge.writeVCP(.audioMute, value: self.isMuted ? 1 : 2)
             if !self.isMuted {
+                usleep(50_000)
                 _ = self.bridge.writeVCP(.audioVolume, value: UInt16(max(0, min(100, currentVol))))
             }
         }

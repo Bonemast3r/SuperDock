@@ -329,10 +329,15 @@ final class WindowSnapperController {
         }
         let winElem = fw as! AXUIElement
 
-        // Never touch native macOS Fullscreen Space windows
+        // If the window is in native macOS Fullscreen Space, gracefully exit Fullscreen first
+        // and then snap it to the requested side once macOS finishes the space transition.
         var fsRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(winElem, "AXFullScreen" as CFString, &fsRef) == .success,
            (fsRef as? NSNumber)?.boolValue == true {
+            _ = AXUIElementSetAttributeValue(winElem, "AXFullScreen" as CFString, kCFBooleanFalse)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.70) { [weak self] in
+                self?.perform(requestedAction)
+            }
             return
         }
 
