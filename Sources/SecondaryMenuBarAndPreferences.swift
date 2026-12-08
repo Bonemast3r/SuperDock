@@ -461,7 +461,7 @@ final class DockWindowSpaceReserver {
         }
 
         // Brief settle on background axQueue so async Chromium/WindowServer layout commits before verification
-        Thread.sleep(forTimeInterval: 0.04)
+        Thread.sleep(forTimeInterval: 0.08)
 
         guard let after = readAXWindowRect(winElem) else {
             return (false, nil)
@@ -636,7 +636,7 @@ final class DockWindowSpaceReserver {
                 // Phase 2 (Direct/Homebrew fallback only): If a Chromium/Electron app rejected AXPosition because
                 // AXEnhancedUserInterface is active (and VoiceOver is NOT enabled), temporarily disable it, retry once,
                 // and reliably restore it before leaving. Re-verify cancellation & mouse drag before mutating again.
-                if !outcome.settled && needsMove && !voiceOverEnabled
+                if !outcome.settled && (needsMove || needsShrink) && !voiceOverEnabled
                     && self.currentGeneration() == capturedGeneration
                     && !Self.isAnyMouseButtonDown() {
                     let enhancedAttr = "AXEnhancedUserInterface" as CFString
