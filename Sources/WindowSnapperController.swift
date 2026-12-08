@@ -187,6 +187,10 @@ final class WindowSnapperController {
         var didStartResizing: Bool = false
     }
     private var mouseMonitor: Any?
+    private var keyTap: CFMachPort?
+    private var keyTapSource: CFRunLoopSource?
+    private var throwAnchorPoint: CGPoint?
+    private var throwFiredForHold: Bool = false
     private var linkedSession: LinkedResizeSession?
     private var lastDragSyncTime: CFAbsoluteTime = 0
     private var lastHoverProbeTime: CFAbsoluteTime = 0
@@ -199,17 +203,20 @@ final class WindowSnapperController {
         guard !isStarted else {
             reloadHotkeys()
             syncLinkedResizeMonitor()
+            syncKeyAndThrowTap()
             return
         }
         isStarted = true
         installCarbonHandler()
         reloadHotkeys()
         syncLinkedResizeMonitor()
+        syncKeyAndThrowTap()
     }
 
     func stop() {
         unregisterAllHotkeys()
         stopLinkedResizeMonitor()
+        teardownKeyAndThrowTap()
         if let handler = eventHandlerRef {
             RemoveEventHandler(handler)
             eventHandlerRef = nil
@@ -242,6 +249,7 @@ final class WindowSnapperController {
 
     func reloadHotkeys() {
         unregisterAllHotkeys()
+        syncKeyAndThrowTap()
         let settings = DockSettings.shared
         guard settings.windowSnapEnabled else { return }
 
@@ -261,6 +269,141 @@ final class WindowSnapperController {
                 registeredHotKeys.append(ref)
             }
         }
+    }
+
+    // MARK: - Reliable CGEventTap for Keyboard Snap + ⌃⌘ Mouse Throw (Rectangle Pro style)
+
+    private func syncKeyAndThrowTap() {
+        if DockSettings.shared.windowSnapEnabled && SuperDockPermissions.hasAccessibility {
+            if keyTap == nil {
+                installKeyAndThrowTap()
+            }
+        } else {
+            teardownKeyAndThrowTap()
+        }
+    }
+
+    private func installKeyAndThrowTap() {
+        let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue)
+            | (CGEventMask(1) << CGEventType.flagsChanged.rawValue)
+            | (CGEventMask(1) << CGEventType.mouseMoved.rawValue)
+
+        let callback: CGEventTapCallBack = { _, type, cgEvent, refcon in
+            guard let refcon = refcon else { return Unmanaged.passUnretained(cgEvent) }
+            let ctrl = Unmanaged<WindowSnapperController>.fromOpaque(refcon).takeUnretainedValue()
+
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                if let t = ctrl.keyTap { CGEvent.tapEnable(tap: t, enable: true) }
+                return Unmanaged.passUnretained(cgEvent)
+            }
+
+            if ctrl.handleTapEvent(type: type, cgEvent: cgEvent) {
+                return nil
+            }
+            return Unmanaged.passUnretained(cgEvent)
+        }
+
+        let ptr = Unmanaged.passUnretained(self).toOpaque()
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: ptr
+        ) else { return }
+
+        let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        keyTap = tap
+        keyTapSource = src
+    }
+
+    private func teardownKeyAndThrowTap() {
+        if let tap = keyTap { CGEvent.tapEnable(tap: tap, enable: false) }
+        if let src = keyTapSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
+            keyTapSource = nil
+        }
+        keyTap = nil
+        throwAnchorPoint = nil
+        throwFiredForHold = false
+    }
+
+    private func handleTapEvent(type: CGEventType, cgEvent: CGEvent) -> Bool {
+        let settings = DockSettings.shared
+        guard settings.windowSnapEnabled else { return false }
+
+        let flags = cgEvent.flags
+        let isCtrlCmdOnly = flags.contains(.maskControl)
+            && flags.contains(.maskCommand)
+            && !flags.contains(.maskAlternate)
+            && !flags.contains(.maskShift)
+
+        if type == .flagsChanged {
+            if isCtrlCmdOnly {
+                if throwAnchorPoint == nil {
+                    throwAnchorPoint = NSEvent.mouseLocation
+                    throwFiredForHold = false
+                }
+            } else {
+                throwAnchorPoint = nil
+                throwFiredForHold = false
+            }
+            return false
+        }
+
+        if type == .mouseMoved {
+            guard isCtrlCmdOnly, let anchor = throwAnchorPoint, !throwFiredForHold else {
+                if !isCtrlCmdOnly {
+                    throwAnchorPoint = nil
+                    throwFiredForHold = false
+                }
+                return false
+            }
+            let current = NSEvent.mouseLocation
+            let dx = current.x - anchor.x
+            let dy = current.y - anchor.y
+            let threshold: CGFloat = 55.0
+            if hypot(dx, dy) >= threshold {
+                throwFiredForHold = true
+                let action: WindowSnapAction
+                if abs(dx) >= abs(dy) {
+                    action = dx < 0 ? .leftHalf : .rightHalf
+                } else {
+                    action = dy > 0 ? .maximize : .center
+                }
+                DispatchQueue.main.async { [weak self] in
+                    self?.perform(action)
+                }
+            }
+            return false
+        }
+
+        if type == .keyDown {
+            // Reset mouse throw anchor if user presses a key while holding ⌃⌘
+            throwFiredForHold = true
+
+            let keyCode = UInt32(cgEvent.getIntegerValueField(.keyboardEventKeycode))
+            var carbonMods: UInt32 = 0
+            if flags.contains(.maskCommand) { carbonMods |= UInt32(cmdKey) }
+            if flags.contains(.maskAlternate) { carbonMods |= UInt32(optionKey) }
+            if flags.contains(.maskControl) { carbonMods |= UInt32(controlKey) }
+            if flags.contains(.maskShift) { carbonMods |= UInt32(shiftKey) }
+            guard carbonMods != 0 else { return false }
+
+            for action in WindowSnapAction.allCases {
+                if let combo = settings.windowSnapHotkey(for: action),
+                   combo.keyCode == keyCode && combo.carbonModifiers == carbonMods {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.perform(action)
+                    }
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private func unregisterAllHotkeys() {
