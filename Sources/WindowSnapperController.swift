@@ -119,44 +119,68 @@ enum WindowSnapAction: String, CaseIterable, Codable, Identifiable {
 private final class SnapPreviewOverlay {
     private var panel: NSPanel?
 
-    func flash(appKitRect: NSRect) {
-        let p: NSPanel
-        if let existing = panel {
-            p = existing
-            p.setFrame(appKitRect, display: false)
+    func showLive(appKitRect: NSRect) {
+        let p = ensurePanel(initialRect: appKitRect)
+        if p.isVisible {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.10
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                p.animator().setFrame(appKitRect, display: true)
+            }
         } else {
-            p = NSPanel(
-                contentRect: appKitRect,
-                styleMask: [.borderless, .nonactivatingPanel],
-                backing: .buffered,
-                defer: false
-            )
-            p.isOpaque = false
-            p.backgroundColor = .clear
-            p.hasShadow = false
-            p.ignoresMouseEvents = true
-            p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)))
-            p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
-            panel = p
+            p.setFrame(appKitRect, display: false)
+            p.alphaValue = 1.0
+            p.orderFrontRegardless()
         }
+    }
 
-        let v = NSView(frame: NSRect(origin: .zero, size: appKitRect.size))
-        v.wantsLayer = true
-        v.layer?.cornerRadius = 12
-        v.layer?.cornerCurve = .continuous
-        v.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.12).cgColor
-        v.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.65).cgColor
-        v.layer?.borderWidth = 2.0
-        p.contentView = v
+    func hideLive() {
+        guard let p = panel, p.isVisible else { return }
+        p.orderOut(nil)
+    }
+
+    func flash(appKitRect: NSRect) {
+        let p = ensurePanel(initialRect: appKitRect)
+        p.setFrame(appKitRect, display: false)
         p.alphaValue = 1.0
         p.orderFrontRegardless()
 
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.24
+            ctx.duration = 0.22
             p.animator().alphaValue = 0.0
         }, completionHandler: { [weak p] in
             p?.orderOut(nil)
         })
+    }
+
+    private func ensurePanel(initialRect: NSRect) -> NSPanel {
+        if let existing = panel {
+            return existing
+        }
+        let p = NSPanel(
+            contentRect: initialRect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = false
+        p.ignoresMouseEvents = true
+        p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)))
+        p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+
+        let v = NSView(frame: NSRect(origin: .zero, size: initialRect.size))
+        v.autoresizingMask = [.width, .height]
+        v.wantsLayer = true
+        v.layer?.cornerRadius = 12
+        v.layer?.cornerCurve = .continuous
+        v.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
+        v.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.75).cgColor
+        v.layer?.borderWidth = 2.0
+        p.contentView = v
+        panel = p
+        return p
     }
 }
 
@@ -190,7 +214,10 @@ final class WindowSnapperController {
     private var keyTap: CFMachPort?
     private var keyTapSource: CFRunLoopSource?
     private var throwAnchorPoint: CGPoint?
-    private var throwFiredForHold: Bool = false
+    private var pendingThrowAction: WindowSnapAction?
+    private var throwTargetScreen: NSScreen?
+    private var throwTargetWindow: (winElem: AXUIElement, appElem: AXUIElement, pid: pid_t)?
+    private var throwCancelledByKey: Bool = false
     private let throwDot = ThrowOriginDotOverlay()
     private var linkedSession: LinkedResizeSession?
     private var lastDragSyncTime: CFAbsoluteTime = 0
@@ -328,9 +355,70 @@ final class WindowSnapperController {
             keyTapSource = nil
         }
         keyTap = nil
+        resetThrowState()
+    }
+
+    private func resetThrowState() {
         throwAnchorPoint = nil
-        throwFiredForHold = false
-        DispatchQueue.main.async { [weak self] in self?.throwDot.hide() }
+        pendingThrowAction = nil
+        throwTargetScreen = nil
+        throwTargetWindow = nil
+        throwCancelledByKey = false
+        DispatchQueue.main.async { [weak self] in
+            self?.throwDot.hide()
+            self?.overlay.hideLive()
+        }
+    }
+
+    /// Resolves the window directly under the mouse cursor (Rectangle Pro behavior), falling back to frontmost app.
+    private func resolveWindowUnderCursorOrFrontmost(atAppKitPoint pt: CGPoint) -> (winElem: AXUIElement, appElem: AXUIElement, pid: pid_t)? {
+        let cgPt = WindowManagerEngine.appKitToCGPoint(pt)
+        let sysWide = AXUIElementCreateSystemWide()
+        var elemRef: AXUIElement?
+        if AXUIElementCopyElementAtPosition(sysWide, Float(cgPt.x), Float(cgPt.y), &elemRef) == .success,
+           let elem = elemRef {
+            var pid: pid_t = 0
+            if AXUIElementGetPid(elem, &pid) == .success,
+               pid != ProcessInfo.processInfo.processIdentifier {
+                var winRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(elem, kAXWindowAttribute as CFString, &winRef) == .success,
+                   let w = winRef {
+                    return (w as! AXUIElement, AXUIElementCreateApplication(pid), pid)
+                }
+                let appElem = AXUIElementCreateApplication(pid)
+                var fwRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(appElem, kAXFocusedWindowAttribute as CFString, &fwRef) == .success,
+                   let fw = fwRef {
+                    return (fw as! AXUIElement, appElem, pid)
+                }
+            }
+        }
+        if let frontApp = NSWorkspace.shared.frontmostApplication,
+           frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            let pid = frontApp.processIdentifier
+            let appElem = AXUIElementCreateApplication(pid)
+            var fwRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appElem, kAXFocusedWindowAttribute as CFString, &fwRef) == .success,
+               let fw = fwRef {
+                return (fw as! AXUIElement, appElem, pid)
+            }
+        }
+        return nil
+    }
+
+    private func actionForThrowVector(dx: CGFloat, dy: CGFloat) -> WindowSnapAction? {
+        let dist = hypot(dx, dy)
+        guard dist >= 26.0 else { return nil } // Return near center dot to cancel cleanly
+        // Angle in degrees: 0 = Right, 90 = Up, 180/-180 = Left, -90 = Down
+        let deg = atan2(dy, dx) * 180.0 / .pi
+        if deg >= -25 && deg <= 25 { return .rightHalf }
+        if deg > 25 && deg < 65 { return .topRight }
+        if deg >= 65 && deg <= 115 { return .maximize }
+        if deg > 115 && deg < 155 { return .topLeft }
+        if deg >= 155 || deg <= -155 { return .leftHalf }
+        if deg > -155 && deg < -115 { return .bottomLeft }
+        if deg >= -115 && deg <= -65 { return .center }
+        return .bottomRight
     }
 
     private func handleTapEvent(type: CGEventType, cgEvent: CGEvent) -> Bool {
@@ -348,17 +436,23 @@ final class WindowSnapperController {
                 if throwAnchorPoint == nil {
                     let pt = NSEvent.mouseLocation
                     throwAnchorPoint = pt
-                    throwFiredForHold = false
+                    pendingThrowAction = nil
+                    throwCancelledByKey = false
+                    throwTargetScreen = NSScreen.screens.first(where: { $0.frame.contains(pt) }) ?? NSScreen.main
+                    throwTargetWindow = resolveWindowUnderCursorOrFrontmost(atAppKitPoint: pt)
                     DispatchQueue.main.async { [weak self] in
                         self?.throwDot.show(atAppKitPoint: pt)
                     }
                 }
-            } else {
-                if throwAnchorPoint != nil {
-                    throwAnchorPoint = nil
-                    throwFiredForHold = false
+            } else if throwAnchorPoint != nil {
+                // Released ⌃⌘ -> commit the previewed snap cleanly!
+                let committedAction = throwCancelledByKey ? nil : pendingThrowAction
+                let committedTarget = throwTargetWindow
+                let committedScreen = throwTargetScreen
+                resetThrowState()
+                if let action = committedAction {
                     DispatchQueue.main.async { [weak self] in
-                        self?.throwDot.hide()
+                        self?.perform(action, explicitTarget: committedTarget, preferredScreen: committedScreen, showFlash: false)
                     }
                 }
             }
@@ -366,38 +460,44 @@ final class WindowSnapperController {
         }
 
         if type == .mouseMoved {
-            guard isCtrlCmdOnly, let anchor = throwAnchorPoint, !throwFiredForHold else {
+            guard isCtrlCmdOnly, let anchor = throwAnchorPoint, !throwCancelledByKey else {
                 if !isCtrlCmdOnly && throwAnchorPoint != nil {
-                    throwAnchorPoint = nil
-                    throwFiredForHold = false
-                    DispatchQueue.main.async { [weak self] in self?.throwDot.hide() }
+                    resetThrowState()
                 }
                 return false
             }
             let current = NSEvent.mouseLocation
             let dx = current.x - anchor.x
             let dy = current.y - anchor.y
-            let threshold: CGFloat = 55.0
-            if hypot(dx, dy) >= threshold {
-                throwFiredForHold = true
-                let action: WindowSnapAction
-                if abs(dx) >= abs(dy) {
-                    action = dx < 0 ? .leftHalf : .rightHalf
+            let action = actionForThrowVector(dx: dx, dy: dy)
+            if action != pendingThrowAction {
+                pendingThrowAction = action
+                if let act = action, let screen = throwTargetScreen {
+                    let usable = settings.windowSnapRespectDock
+                        ? WindowManagerEngine.effectiveVisibleFrameAppKit(for: screen)
+                        : screen.visibleFrame
+                    let gap = CGFloat(max(0, min(24, settings.windowSnapGap)))
+                    let curFrame = throwTargetWindow.flatMap { readAXFrame(of: $0.winElem) } ?? CGRect(x: 0, y: 0, width: 1000, height: 700)
+                    let previewRect = computeTargetAppKitRect(for: act, in: usable, currentCG: curFrame, gap: gap)
+                    DispatchQueue.main.async { [weak self] in
+                        self?.overlay.showLive(appKitRect: previewRect)
+                    }
                 } else {
-                    action = dy > 0 ? .maximize : .center
-                }
-                DispatchQueue.main.async { [weak self] in
-                    self?.throwDot.hide()
-                    self?.perform(action)
+                    DispatchQueue.main.async { [weak self] in
+                        self?.overlay.hideLive()
+                    }
                 }
             }
             return false
         }
 
         if type == .keyDown {
-            // Reset mouse throw anchor if user presses a key while holding ⌃⌘
-            throwFiredForHold = true
-            DispatchQueue.main.async { [weak self] in self?.throwDot.hide() }
+            throwCancelledByKey = true
+            pendingThrowAction = nil
+            DispatchQueue.main.async { [weak self] in
+                self?.throwDot.hide()
+                self?.overlay.hideLive()
+            }
 
             let keyCode = UInt32(cgEvent.getIntegerValueField(.keyboardEventKeycode))
             var carbonMods: UInt32 = 0
@@ -466,25 +566,39 @@ final class WindowSnapperController {
 
     // MARK: - Perform Window Snap
 
-    func perform(_ requestedAction: WindowSnapAction) {
+    func perform(
+        _ requestedAction: WindowSnapAction,
+        explicitTarget: (winElem: AXUIElement, appElem: AXUIElement, pid: pid_t)? = nil,
+        preferredScreen: NSScreen? = nil,
+        showFlash: Bool = true
+    ) {
         guard SuperDockPermissions.hasAccessibility else {
             SuperDockPermissions.requestAccessibility()
             return
         }
-        guard let frontApp = NSWorkspace.shared.frontmostApplication,
-              frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
-            return
-        }
 
-        let pid = frontApp.processIdentifier
-        let appElem = AXUIElementCreateApplication(pid)
+        let pid: pid_t
+        let appElem: AXUIElement
+        let winElem: AXUIElement
 
-        var focusedRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appElem, kAXFocusedWindowAttribute as CFString, &focusedRef) == .success,
-              let fw = focusedRef else {
-            return
+        if let explicit = explicitTarget {
+            pid = explicit.pid
+            appElem = explicit.appElem
+            winElem = explicit.winElem
+        } else {
+            guard let frontApp = NSWorkspace.shared.frontmostApplication,
+                  frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+                return
+            }
+            pid = frontApp.processIdentifier
+            appElem = AXUIElementCreateApplication(pid)
+            var focusedRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(appElem, kAXFocusedWindowAttribute as CFString, &focusedRef) == .success,
+                  let fw = focusedRef else {
+                return
+            }
+            winElem = fw as! AXUIElement
         }
-        let winElem = fw as! AXUIElement
 
         // If the window is in native macOS Fullscreen Space, gracefully exit Fullscreen first
         // and then snap it to the requested side once macOS finishes the space transition.
@@ -493,7 +607,7 @@ final class WindowSnapperController {
            (fsRef as? NSNumber)?.boolValue == true {
             _ = AXUIElementSetAttributeValue(winElem, "AXFullScreen" as CFString, kCFBooleanFalse)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.70) { [weak self] in
-                self?.perform(requestedAction)
+                self?.perform(requestedAction, explicitTarget: explicitTarget, preferredScreen: preferredScreen, showFlash: showFlash)
             }
             return
         }
@@ -507,7 +621,7 @@ final class WindowSnapperController {
         }
 
         guard let currentCG = readAXFrame(of: winElem) else { return }
-        guard let screen = WindowManagerEngine.screenContaining(cgRect: currentCG) ?? NSScreen.main else { return }
+        guard let screen = preferredScreen ?? WindowManagerEngine.screenContaining(cgRect: currentCG) ?? NSScreen.main else { return }
 
         let winKey = "\(pid)-\(CFHash(winElem))"
         let settings = DockSettings.shared
@@ -516,7 +630,7 @@ final class WindowSnapperController {
         if requestedAction == .restore {
             if let savedCG = savedFramesByWinKey[winKey] {
                 applyAXFrameWithElectronFallback(savedCG, to: winElem, appElem: appElem)
-                if settings.windowSnapShowOverlay {
+                if showFlash && settings.windowSnapShowOverlay {
                     overlay.flash(appKitRect: WindowManagerEngine.cgRectToAppKit(savedCG))
                 }
             }
@@ -543,8 +657,12 @@ final class WindowSnapperController {
         let targetCG = WindowManagerEngine.appKitRectToCG(targetAppKit)
 
         applyAXFrameWithElectronFallback(targetCG, to: winElem, appElem: appElem)
+        _ = AXUIElementPerformAction(winElem, kAXRaiseAction as CFString)
+        if explicitTarget != nil, let app = NSRunningApplication(processIdentifier: pid) {
+            app.activate()
+        }
 
-        if settings.windowSnapShowOverlay {
+        if showFlash && settings.windowSnapShowOverlay {
             overlay.flash(appKitRect: targetAppKit)
         }
     }

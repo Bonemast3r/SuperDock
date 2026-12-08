@@ -341,7 +341,8 @@ enum WindowManagerEngine {
             return vf
         }
         let edge = settings.effectiveDockEdge(for: screen, among: NSScreen.screens)
-        let clearance = settings.iconSize + 24.0 + max(0, settings.bottomMargin) + 4.0
+        let measured = MultiScreenController.shared.actualDockThickness(on: screen) ?? max(44.0, settings.iconSize + 18.0)
+        let clearance = measured + max(0, settings.bottomMargin) + 2.0
         switch edge {
         case .left:
             let minX = screen.frame.minX + clearance

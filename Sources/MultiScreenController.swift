@@ -564,6 +564,11 @@ final class MultiScreenController {
         return "\(edgeRaw)#\(screensSig)"
     }
 
+    func actualDockThickness(on screen: NSScreen) -> CGFloat? {
+        let key = DockSettings.shared.runtimeScreenKey(for: screen)
+        return panelsByScreenKey[key]?.currentDockThickness
+    }
+
     func statusCounts() -> (enabled: Int, visibleNow: Int, total: Int) {
         let screens = NSScreen.screens
         let enabled = screens.filter { DockSettings.shared.isScreenEnabled($0) }.count
