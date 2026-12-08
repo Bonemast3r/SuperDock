@@ -1,7 +1,7 @@
 import Foundation
 
 enum L10n {
-    static let buyMeACoffeeURL = URL(string: "https://buymeacoffee.com/fgomsan")!
+    static let buyMeACoffeeURL = URL(string: "https://buymeacoffee.com/bonemaster")!
 
     /// Used by unit tests to verify all translations without mutating UserDefaults or instantiating DockSettings.
     static var overrideLanguageForTesting: AppLanguage?

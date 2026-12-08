@@ -1737,12 +1737,12 @@ struct SuperDockPreferencesView: View {
                     }
 
                     Button {
-                        if let url = URL(string: "https://buymeacoffee.com/bonemaster") {
-                            NSWorkspace.shared.open(url)
-                        }
+                        DockSettings.shared.supportPromptDismissed = true
+                        NSWorkspace.shared.open(L10n.buyMeACoffeeURL)
                     } label: {
-                        Label("Soutenir SuperDock", systemImage: "cup.and.saucer.fill")
+                        Label("Offrir un café ☕", systemImage: "cup.and.saucer.fill")
                     }
+                    .tint(.orange)
 
                     Spacer()
 

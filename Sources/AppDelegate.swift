@@ -61,6 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if NSScreen.screens.count <= 1 && !DockSettings.shared.launchAtLogin {
             PreferencesWindowController.shared.showWindow()
         }
+
+        scheduleGentleSupportPromptIfNeeded()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -325,6 +327,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(reloadItem)
 
+        let coffeeItem = NSMenuItem(title: "Offrir un café ☕", action: #selector(onOpenBuyMeACoffee), keyEquivalent: "")
+        coffeeItem.target = self
+        if let cupImg = NSImage(systemSymbolName: "cup.and.saucer.fill", accessibilityDescription: nil) {
+            cupImg.isTemplate = true
+            coffeeItem.image = cupImg
+        }
+        menu.addItem(coffeeItem)
+
         let quitItem = NSMenuItem(title: "Quitter SuperDock", action: #selector(quitApp), keyEquivalent: includeShortcuts ? "q" : "")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -527,6 +537,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DockSettings.shared.autoCheckUpdates.toggle()
         if DockSettings.shared.autoCheckUpdates {
             UpdateChecker.shared.startAutomaticChecksIfEnabled()
+        }
+    }
+
+    @objc private func onOpenBuyMeACoffee() {
+        DockSettings.shared.supportPromptDismissed = true
+        NSWorkspace.shared.open(L10n.buyMeACoffeeURL)
+    }
+
+    /// Shows a gentle, non-intrusive Buy Me a Coffee prompt at most 2 times (after 3 days, then 14 days),
+    /// and never again once dismissed or clicked.
+    private func scheduleGentleSupportPromptIfNeeded() {
+        let s = DockSettings.shared
+        let now = Date().timeIntervalSince1970
+        if s.firstLaunchTimestamp == 0 {
+            s.firstLaunchTimestamp = now
+            return
+        }
+        guard !s.supportPromptDismissed, s.supportPromptCount < 2 else { return }
+
+        let age = now - s.firstLaunchTimestamp
+        let sinceLast = now - s.lastSupportPromptTimestamp
+        let shouldShow = (s.supportPromptCount == 0 && age >= 3 * 86_400)
+            || (s.supportPromptCount == 1 && age >= 14 * 86_400 && sinceLast >= 7 * 86_400)
+        guard shouldShow else { return }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
+            self?.presentGentleSupportPrompt()
+        }
+    }
+
+    private func presentGentleSupportPrompt() {
+        let s = DockSettings.shared
+        guard !s.supportPromptDismissed, s.supportPromptCount < 2 else { return }
+
+        s.supportPromptCount += 1
+        s.lastSupportPromptTimestamp = Date().timeIntervalSince1970
+
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Tu apprécies SuperDock ? ☕"
+        alert.informativeText = "SuperDock est gratuit et open-source. Si l'application te fait gagner du temps au quotidien, tu peux soutenir son développement avec un café — sans aucune obligation !"
+        alert.addButton(withTitle: "Offrir un café ☕")
+        alert.addButton(withTitle: "Plus tard")
+        alert.addButton(withTitle: "Ne plus demander")
+
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            s.supportPromptDismissed = true
+            NSWorkspace.shared.open(L10n.buyMeACoffeeURL)
+        } else if response == .alertThirdButtonReturn {
+            s.supportPromptDismissed = true
         }
     }
 

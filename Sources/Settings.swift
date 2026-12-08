@@ -181,6 +181,10 @@ final class DockSettings {
         static let showKVMStatusBarButton = "showKVMStatusBarButton"
         static let lockCursorWhenSwitched = "lockCursorWhenSwitched"
         static let autoDetectMonitorInput = "autoDetectMonitorInput"
+        static let firstLaunchTimestamp = "firstLaunchTimestamp"
+        static let lastSupportPromptTimestamp = "lastSupportPromptTimestamp"
+        static let supportPromptCount = "supportPromptCount"
+        static let supportPromptDismissed = "supportPromptDismissed"
     }
 
     private static let appleDockDefaults = UserDefaults(suiteName: "com.apple.dock")
@@ -448,6 +452,26 @@ final class DockSettings {
             }
             onChange?()
         }
+    }
+
+    var firstLaunchTimestamp: TimeInterval {
+        get { defaults.double(forKey: Keys.firstLaunchTimestamp) }
+        set { defaults.set(newValue, forKey: Keys.firstLaunchTimestamp) }
+    }
+
+    var lastSupportPromptTimestamp: TimeInterval {
+        get { defaults.double(forKey: Keys.lastSupportPromptTimestamp) }
+        set { defaults.set(newValue, forKey: Keys.lastSupportPromptTimestamp) }
+    }
+
+    var supportPromptCount: Int {
+        get { defaults.integer(forKey: Keys.supportPromptCount) }
+        set { defaults.set(newValue, forKey: Keys.supportPromptCount) }
+    }
+
+    var supportPromptDismissed: Bool {
+        get { defaults.bool(forKey: Keys.supportPromptDismissed) }
+        set { defaults.set(newValue, forKey: Keys.supportPromptDismissed) }
     }
 
     var gatherWindowsHotkey: HotkeyCombo {
