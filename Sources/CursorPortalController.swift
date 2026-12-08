@@ -268,15 +268,23 @@ final class CursorPortalController {
 
             let primaryCG = WindowManagerEngine.appKitRectToCG(primary.frame)
             let loc = cgEvent.location
-            if loc.x < primaryCG.minX || loc.x >= primaryCG.maxX || loc.y < primaryCG.minY + 1 || loc.y >= primaryCG.maxY {
+            if loc.x < primaryCG.minX || loc.x >= primaryCG.maxX || loc.y < primaryCG.minY || loc.y >= primaryCG.maxY {
                 let clamped = CGPoint(
-                    x: min(max(loc.x, primaryCG.minX + 1), primaryCG.maxX - 2),
-                    y: min(max(loc.y, primaryCG.minY + 2), primaryCG.maxY - 2)
+                    x: min(max(loc.x, primaryCG.minX), primaryCG.maxX - 1),
+                    y: min(max(loc.y, primaryCG.minY), primaryCG.maxY - 1)
                 )
                 cgEvent.location = clamped
                 CGWarpMouseCursorPosition(clamped)
+                CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
             }
             return Unmanaged.passUnretained(cgEvent)
+        }
+
+        if let src = CGEventSource(stateID: .hidSystemState) {
+            src.localEventsSuppressionInterval = 0.0
+        }
+        if let src = CGEventSource(stateID: .combinedSessionState) {
+            src.localEventsSuppressionInterval = 0.0
         }
 
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
