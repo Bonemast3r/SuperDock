@@ -171,6 +171,10 @@ final class DockSettings {
         static let windowSnapShowOverlay = "windowSnapShowOverlay"
         static let windowSnapHotkeys = "windowSnapHotkeys"
         static let windowSnapLinkedResize = "windowSnapLinkedResize"
+        static let externalAudioKeysEnabled = "externalAudioKeysEnabled"
+        static let externalBrightnessKeysEnabled = "externalBrightnessKeysEnabled"
+        static let externalDisplayVolume = "externalDisplayVolume"
+        static let externalDisplayBrightness = "externalDisplayBrightness"
     }
 
     private static let appleDockDefaults = UserDefaults(suiteName: "com.apple.dock")
@@ -212,7 +216,11 @@ final class DockSettings {
             Keys.windowSnapRespectDock: true,
             Keys.windowSnapCycleSizes: true,
             Keys.windowSnapShowOverlay: true,
-            Keys.windowSnapLinkedResize: true
+            Keys.windowSnapLinkedResize: true,
+            Keys.externalAudioKeysEnabled: true,
+            Keys.externalBrightnessKeysEnabled: true,
+            Keys.externalDisplayVolume: 50,
+            Keys.externalDisplayBrightness: 70
         ])
         if !defaults.bool(forKey: Keys.didMigrateFullScreenDefaultV143) {
             defaults.set(true, forKey: Keys.didMigrateFullScreenDefaultV143)
@@ -354,6 +362,40 @@ final class DockSettings {
             defaults.set(newValue, forKey: Keys.windowSnapLinkedResize)
             WindowSnapperController.shared.syncLinkedResizeMonitor()
             onChange?()
+        }
+    }
+
+    // MARK: - External Display DDC/CI (Volume & Brightness)
+
+    var externalAudioKeysEnabled: Bool {
+        get { defaults.bool(forKey: Keys.externalAudioKeysEnabled) }
+        set {
+            defaults.set(newValue, forKey: Keys.externalAudioKeysEnabled)
+            ExternalDisplayDDCController.shared.syncMediaKeyTap()
+            onChange?()
+        }
+    }
+
+    var externalBrightnessKeysEnabled: Bool {
+        get { defaults.bool(forKey: Keys.externalBrightnessKeysEnabled) }
+        set {
+            defaults.set(newValue, forKey: Keys.externalBrightnessKeysEnabled)
+            ExternalDisplayDDCController.shared.syncMediaKeyTap()
+            onChange?()
+        }
+    }
+
+    var externalDisplayVolume: Int {
+        get { defaults.integer(forKey: Keys.externalDisplayVolume) }
+        set {
+            defaults.set(max(0, min(100, newValue)), forKey: Keys.externalDisplayVolume)
+        }
+    }
+
+    var externalDisplayBrightness: Int {
+        get { defaults.integer(forKey: Keys.externalDisplayBrightness) }
+        set {
+            defaults.set(max(0, min(100, newValue)), forKey: Keys.externalDisplayBrightness)
         }
     }
 

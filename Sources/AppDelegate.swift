@@ -50,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         MultiScreenController.shared.start()
         CursorPortalController.shared.start()
         WindowSnapperController.shared.start()
+        ExternalDisplayDDCController.shared.start()
 
         // On a single-screen MacBook (where the camera notch often hides extra menu bar items),
         // open Preferences on manual launch so the user sees immediate feedback without stealing focus at login.
@@ -61,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         CursorPortalController.shared.stop()
         WindowSnapperController.shared.stop()
+        ExternalDisplayDDCController.shared.stop()
         WindowPreviewController.shared.hideImmediately()
     }
 
@@ -236,6 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         CursorPortalController.shared.syncEdgePortalMonitor()
         WindowSnapperController.shared.reloadHotkeys()
         WindowSnapperController.shared.syncLinkedResizeMonitor()
+        ExternalDisplayDDCController.shared.syncMediaKeyTap()
         MultiScreenController.shared.refreshAll(forceLayout: true)
         PreferencesWindowController.shared.refreshIfVisible()
     }

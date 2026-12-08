@@ -96,6 +96,7 @@ SOURCES=(
     "${PROJECT_DIR}/Sources/WindowPreviewController.swift"
     "${PROJECT_DIR}/Sources/CursorPortalController.swift"
     "${PROJECT_DIR}/Sources/WindowSnapperController.swift"
+    "${PROJECT_DIR}/Sources/ExternalDisplayDDCController.swift"
     "${PROJECT_DIR}/Sources/SuperDockPreferencesView.swift"
     "${PROJECT_DIR}/Sources/DockPanelView.swift"
     "${PROJECT_DIR}/Sources/SecondaryMenuBarAndPreferences.swift"
@@ -104,7 +105,7 @@ SOURCES=(
     "${PROJECT_DIR}/Sources/main.swift"
 )
 
-FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework QuartzCore -framework ColorSync -framework ServiceManagement -framework QuickLookThumbnailing -framework ApplicationServices -framework ScreenCaptureKit -framework Carbon)
+FRAMEWORKS=(-framework Cocoa -framework SwiftUI -framework QuartzCore -framework ColorSync -framework ServiceManagement -framework QuickLookThumbnailing -framework ApplicationServices -framework ScreenCaptureKit -framework Carbon -framework CoreAudio -framework IOKit)
 SWIFT_FLAGS=()
 if [[ "${MAS_BUILD}" == "true" ]]; then
     echo "   (Mac App Store build mode: -DAPP_STORE + App Sandbox entitlements)"

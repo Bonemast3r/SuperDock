@@ -31,6 +31,11 @@ final class SuperDockPrefsModel: ObservableObject {
     @Published var windowSnapShowOverlay: Bool
     @Published var windowSnapLinkedResize: Bool
 
+    @Published var externalAudioKeysEnabled: Bool
+    @Published var externalBrightnessKeysEnabled: Bool
+    @Published var externalDisplayVolume: Double
+    @Published var externalDisplayBrightness: Double
+
     @Published var skipPrimaryDisplay: Bool
     @Published var hideNativeDock: Bool
     @Published var launchAtLogin: Bool
@@ -69,6 +74,11 @@ final class SuperDockPrefsModel: ObservableObject {
         windowSnapShowOverlay = s.windowSnapShowOverlay
         windowSnapLinkedResize = s.windowSnapLinkedResize
 
+        externalAudioKeysEnabled = s.externalAudioKeysEnabled
+        externalBrightnessKeysEnabled = s.externalBrightnessKeysEnabled
+        externalDisplayVolume = Double(s.externalDisplayVolume)
+        externalDisplayBrightness = Double(s.externalDisplayBrightness)
+
         skipPrimaryDisplay = s.skipPrimaryDisplay
         hideNativeDock = s.isNativeDockAutohideEnabled
         launchAtLogin = s.launchAtLogin
@@ -103,6 +113,11 @@ final class SuperDockPrefsModel: ObservableObject {
         windowSnapCycleSizes = s.windowSnapCycleSizes
         windowSnapShowOverlay = s.windowSnapShowOverlay
         windowSnapLinkedResize = s.windowSnapLinkedResize
+
+        externalAudioKeysEnabled = s.externalAudioKeysEnabled
+        externalBrightnessKeysEnabled = s.externalBrightnessKeysEnabled
+        externalDisplayVolume = Double(s.externalDisplayVolume)
+        externalDisplayBrightness = Double(s.externalDisplayBrightness)
 
         skipPrimaryDisplay = s.skipPrimaryDisplay
         hideNativeDock = s.isNativeDockAutohideEnabled
@@ -802,6 +817,90 @@ private struct DisplayArrangementBentoCard: View {
     }
 }
 
+// MARK: - External Display DDC/CI Audio & Brightness Card
+
+private struct ExternalDisplayDDCCard: View {
+    @ObservedObject var model: SuperDockPrefsModel
+
+    var body: some View {
+        let hasExternal = ExternalDisplayDDCController.shared.hasExternalScreen
+        BentoCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("Son & Luminosité — Écran externe (DDC/CI)", systemImage: "speaker.wave.2.fill")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Spacer()
+                    Text(hasExternal ? "Écran externe actif" : "Aucun écran externe")
+                        .font(.system(size: 10, weight: .medium))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background((hasExternal ? Color.green : Color.secondary).opacity(0.15))
+                        .foregroundColor(hasExternal ? .green : .secondary)
+                        .clipShape(Capsule())
+                }
+
+                HStack(spacing: 16) {
+                    // Volume slider + mute button
+                    HStack(spacing: 8) {
+                        Button {
+                            ExternalDisplayDDCController.shared.toggleExternalMute(showHUD: true)
+                        } label: {
+                            Image(systemName: model.externalDisplayVolume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .foregroundColor(.accentColor)
+                                .frame(width: 18)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Couper / réactiver le son de l'écran externe")
+
+                        Slider(value: $model.externalDisplayVolume, in: 0...100, step: 2)
+                            .onChange(of: model.externalDisplayVolume) { _, val in
+                                ExternalDisplayDDCController.shared.setExternalVolume(Int(val), showHUD: false)
+                            }
+
+                        Text("\(Int(model.externalDisplayVolume))%")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+
+                    // Brightness slider
+                    HStack(spacing: 8) {
+                        Image(systemName: "sun.max.fill")
+                            .foregroundColor(.orange)
+                            .frame(width: 18)
+
+                        Slider(value: $model.externalDisplayBrightness, in: 0...100, step: 2)
+                            .onChange(of: model.externalDisplayBrightness) { _, val in
+                                ExternalDisplayDDCController.shared.setExternalBrightness(Int(val), showHUD: false)
+                            }
+
+                        Text("\(Int(model.externalDisplayBrightness))%")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                }
+                .disabled(!hasExternal)
+                .opacity(hasExternal ? 1.0 : 0.48)
+
+                HStack(spacing: 18) {
+                    Toggle("Touches volume (+ / −) quand sortie = écran externe", isOn: $model.externalAudioKeysEnabled)
+                        .font(.system(size: 11.5))
+                        .onChange(of: model.externalAudioKeysEnabled) { _, val in
+                            DockSettings.shared.externalAudioKeysEnabled = val
+                        }
+
+                    Toggle("Touches luminosité quand souris sur écran externe", isOn: $model.externalBrightnessKeysEnabled)
+                        .font(.system(size: 11.5))
+                        .onChange(of: model.externalBrightnessKeysEnabled) { _, val in
+                            DockSettings.shared.externalBrightnessKeysEnabled = val
+                        }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Native Display Resolution Picker Card (CoreGraphics HiDPI Modes)
 
 private struct DisplayResolutionOption: Identifiable, Hashable {
@@ -1094,6 +1193,8 @@ struct SuperDockPreferencesView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+
+            ExternalDisplayDDCCard(model: model)
 
             DisplayResolutionsCard(screens: model.screens) {
                 model.refreshPermissionsAndScreens()
