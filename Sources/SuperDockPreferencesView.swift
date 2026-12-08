@@ -35,6 +35,8 @@ final class SuperDockPrefsModel: ObservableObject {
     @Published var externalBrightnessKeysEnabled: Bool
     @Published var externalDisplayVolume: Double
     @Published var externalDisplayBrightness: Double
+    @Published var gatherAlsoSwitchesToDP: Bool
+    @Published var gatherWindowsHotkey: HotkeyCombo
 
     @Published var skipPrimaryDisplay: Bool
     @Published var hideNativeDock: Bool
@@ -78,6 +80,8 @@ final class SuperDockPrefsModel: ObservableObject {
         externalBrightnessKeysEnabled = s.externalBrightnessKeysEnabled
         externalDisplayVolume = Double(s.externalDisplayVolume)
         externalDisplayBrightness = Double(s.externalDisplayBrightness)
+        gatherAlsoSwitchesToDP = s.gatherAlsoSwitchesToDP
+        gatherWindowsHotkey = s.gatherWindowsHotkey
 
         skipPrimaryDisplay = s.skipPrimaryDisplay
         hideNativeDock = s.isNativeDockAutohideEnabled
@@ -118,6 +122,8 @@ final class SuperDockPrefsModel: ObservableObject {
         externalBrightnessKeysEnabled = s.externalBrightnessKeysEnabled
         externalDisplayVolume = Double(s.externalDisplayVolume)
         externalDisplayBrightness = Double(s.externalDisplayBrightness)
+        gatherAlsoSwitchesToDP = s.gatherAlsoSwitchesToDP
+        gatherWindowsHotkey = s.gatherWindowsHotkey
 
         skipPrimaryDisplay = s.skipPrimaryDisplay
         hideNativeDock = s.isNativeDockAutohideEnabled
@@ -896,6 +902,43 @@ private struct ExternalDisplayDDCCard: View {
                             DockSettings.shared.externalBrightnessKeysEnabled = val
                         }
                 }
+
+                Divider()
+
+                // 1-click / 1-hotkey KVM switch: Gather all windows to MacBook + optional DisplayPort switch
+                HStack(spacing: 8) {
+                    Button {
+                        WindowManagerEngine.gatherAllWindowsToPrimary(switchInputToDisplayPort: model.gatherAlsoSwitchesToDP)
+                        model.refreshPermissionsAndScreens()
+                    } label: {
+                        Label("Tout ramener sur MacBook", systemImage: "laptopcomputer.and.arrow.down")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    if WindowManagerEngine.hasSavedExternalWindows {
+                        Button {
+                            WindowManagerEngine.restoreGatheredWindowsToExternal()
+                            model.refreshPermissionsAndScreens()
+                        } label: {
+                            Label("Renvoyer sur externe", systemImage: "display")
+                        }
+                        .controlSize(.small)
+                    }
+
+                    Spacer()
+
+                    HotkeyRecorderRepresentable(combo: $model.gatherWindowsHotkey, isEnabled: true) { combo in
+                        DockSettings.shared.gatherWindowsHotkey = combo
+                    }
+                    .frame(width: 118, height: 22)
+                }
+
+                Toggle("Basculer aussi la source de l'écran externe sur DisplayPort (DDC/CI)", isOn: $model.gatherAlsoSwitchesToDP)
+                    .font(.system(size: 11.5))
+                    .onChange(of: model.gatherAlsoSwitchesToDP) { _, val in
+                        DockSettings.shared.gatherAlsoSwitchesToDP = val
+                    }
             }
         }
     }

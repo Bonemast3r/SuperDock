@@ -175,6 +175,8 @@ final class DockSettings {
         static let externalBrightnessKeysEnabled = "externalBrightnessKeysEnabled"
         static let externalDisplayVolume = "externalDisplayVolume"
         static let externalDisplayBrightness = "externalDisplayBrightness"
+        static let gatherWindowsHotkey = "gatherWindowsHotkey"
+        static let gatherAlsoSwitchesToDP = "gatherAlsoSwitchesToDP"
     }
 
     private static let appleDockDefaults = UserDefaults(suiteName: "com.apple.dock")
@@ -220,7 +222,8 @@ final class DockSettings {
             Keys.externalAudioKeysEnabled: true,
             Keys.externalBrightnessKeysEnabled: true,
             Keys.externalDisplayVolume: 50,
-            Keys.externalDisplayBrightness: 70
+            Keys.externalDisplayBrightness: 70,
+            Keys.gatherAlsoSwitchesToDP: true
         ])
         if !defaults.bool(forKey: Keys.didMigrateFullScreenDefaultV143) {
             defaults.set(true, forKey: Keys.didMigrateFullScreenDefaultV143)
@@ -396,6 +399,31 @@ final class DockSettings {
         get { defaults.integer(forKey: Keys.externalDisplayBrightness) }
         set {
             defaults.set(max(0, min(100, newValue)), forKey: Keys.externalDisplayBrightness)
+        }
+    }
+
+    var gatherAlsoSwitchesToDP: Bool {
+        get { defaults.bool(forKey: Keys.gatherAlsoSwitchesToDP) }
+        set {
+            defaults.set(newValue, forKey: Keys.gatherAlsoSwitchesToDP)
+            onChange?()
+        }
+    }
+
+    var gatherWindowsHotkey: HotkeyCombo {
+        get {
+            if let data = defaults.data(forKey: Keys.gatherWindowsHotkey),
+               let combo = try? JSONDecoder().decode(HotkeyCombo.self, from: data) {
+                return combo
+            }
+            return .defaultGatherWindows
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Keys.gatherWindowsHotkey)
+            }
+            CursorPortalController.shared.reloadHotkeys()
+            onChange?()
         }
     }
 

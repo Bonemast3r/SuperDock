@@ -7,6 +7,7 @@ import Darwin
 
 private enum VCPCode: UInt8 {
     case brightness = 0x10
+    case inputSource = 0x60
     case audioVolume = 0x62
     case audioMute = 0x8D
 }
@@ -388,6 +389,13 @@ final class ExternalDisplayDDCController {
         }
         pendingBrightnessWork = work
         ddcQueue.asyncAfter(deadline: .now() + 0.02, execute: work)
+    }
+
+    /// Switches external monitor input source via VESA MCCS VCP 0x60 (0x0F = DisplayPort 1, 0x11 = HDMI 1).
+    func switchExternalInputToDisplayPort() {
+        ddcQueue.async { [weak self] in
+            _ = self?.bridge.writeVCP(.inputSource, value: 0x0F)
+        }
     }
 
     private func firstExternalScreen() -> NSScreen? {

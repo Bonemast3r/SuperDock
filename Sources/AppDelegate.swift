@@ -181,6 +181,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(moveWinItem)
 
+        let gatherItem = NSMenuItem(
+            title: "Tout ramener sur le MacBook (\(settings.gatherWindowsHotkey.displayString))",
+            action: #selector(onGatherToMacBookMenu),
+            keyEquivalent: ""
+        )
+        gatherItem.target = self
+        if let laptop = NSImage(systemSymbolName: "laptopcomputer.and.arrow.down", accessibilityDescription: nil) {
+            laptop.isTemplate = true
+            gatherItem.image = laptop
+        }
+        menu.addItem(gatherItem)
+
+        if WindowManagerEngine.hasSavedExternalWindows {
+            let restoreExtItem = NSMenuItem(
+                title: "Renvoyer les fenêtres sur l'écran externe",
+                action: #selector(onRestoreExternalMenu),
+                keyEquivalent: ""
+            )
+            restoreExtItem.target = self
+            menu.addItem(restoreExtItem)
+        }
+
         let snapParent = NSMenuItem(title: "Disposition des fenêtres", action: nil, keyEquivalent: "")
         if let gridImg = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil) {
             gridImg.isTemplate = true
@@ -256,6 +278,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func onMoveWindowMenu() {
         WindowManagerEngine.moveFrontmostWindowToNextScreen()
+    }
+
+    @objc private func onGatherToMacBookMenu() {
+        WindowManagerEngine.gatherAllWindowsToPrimary(switchInputToDisplayPort: DockSettings.shared.gatherAlsoSwitchesToDP)
+    }
+
+    @objc private func onRestoreExternalMenu() {
+        WindowManagerEngine.restoreGatheredWindowsToExternal()
     }
 
     @objc private func toggleSecondaryMenuBar() {

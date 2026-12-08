@@ -67,6 +67,11 @@ enum WindowManagerEngine {
 
     private static var thumbnailCache: [CGWindowID: NSImage] = [:]
     private static let cacheLock = NSLock()
+    private static var savedExternalFrames: [(pid: pid_t, windowID: CGWindowID, originalFrameCG: CGRect)] = []
+
+    static var hasSavedExternalWindows: Bool {
+        !savedExternalFrames.isEmpty
+    }
 
     private static func cachedThumbnail(for wid: CGWindowID) -> NSImage? {
         cacheLock.lock()
@@ -466,6 +471,84 @@ enum WindowManagerEngine {
             CursorPortalController.shared.warpCursor(toCGPoint: centerCG, showHalo: true)
         }
         return true
+    }
+
+    /// Gathers ALL standard windows from external monitors onto the primary MacBook display
+    /// (memorizing their original external frames so they can be restored in 1 click),
+    /// warps the cursor to the MacBook, and optionally switches the Philips monitor input to DisplayPort via DDC/CI.
+    @discardableResult
+    static func gatherAllWindowsToPrimary(switchInputToDisplayPort: Bool) -> Int {
+        guard SuperDockPermissions.hasAccessibility else {
+            SuperDockPermissions.requestAccessibility()
+            return 0
+        }
+        let screens = NSScreen.screens
+        guard let primary = screens.first(where: { DockSettings.shared.isPrimaryDisplay($0) }) ?? screens.first else {
+            return 0
+        }
+        let primaryID = screenDisplayID(primary)
+        let dstVisibleCG = appKitRectToCG(effectiveVisibleFrameAppKit(for: primary))
+
+        var gathered: [(pid: pid_t, windowID: CGWindowID, originalFrameCG: CGRect)] = []
+        let regularApps = NSWorkspace.shared.runningApplications.filter {
+            !$0.isTerminated && $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
+        }
+
+        for app in regularApps {
+            let pid = app.processIdentifier
+            let appElem = AXUIElementCreateApplication(pid)
+            let wins = axWindows(for: pid)
+            for entry in wins {
+                guard let winScreen = screenContaining(cgRect: entry.frameCG),
+                      screenDisplayID(winScreen) != primaryID else { continue }
+
+                gathered.append((pid: pid, windowID: entry.windowID, originalFrameCG: entry.frameCG))
+
+                let srcVisibleCG = appKitRectToCG(winScreen.visibleFrame)
+                let relX = srcVisibleCG.width > 0 ? max(0.0, min(0.85, (entry.frameCG.origin.x - srcVisibleCG.origin.x) / srcVisibleCG.width)) : 0.05
+                let relY = srcVisibleCG.height > 0 ? max(0.0, min(0.85, (entry.frameCG.origin.y - srcVisibleCG.origin.y) / srcVisibleCG.height)) : 0.05
+
+                let newW = min(entry.frameCG.width, dstVisibleCG.width - 12)
+                let newH = min(entry.frameCG.height, dstVisibleCG.height - 12)
+                var newX = dstVisibleCG.origin.x + relX * max(1, dstVisibleCG.width - newW)
+                var newY = dstVisibleCG.origin.y + relY * max(1, dstVisibleCG.height - newH)
+                newX = max(dstVisibleCG.minX + 6, min(newX, dstVisibleCG.maxX - newW - 6))
+                newY = max(dstVisibleCG.minY + 6, min(newY, dstVisibleCG.maxY - newH - 6))
+
+                let targetCG = CGRect(x: round(newX), y: round(newY), width: round(newW), height: round(newH))
+                setAXFrame(targetCG, on: entry.element, appElem: appElem)
+            }
+        }
+
+        if !gathered.isEmpty {
+            savedExternalFrames = gathered
+        }
+
+        // Bring cursor safely onto the MacBook display
+        let macCenterAppKit = CGPoint(x: primary.visibleFrame.midX, y: primary.visibleFrame.midY)
+        CursorPortalController.shared.warpCursor(toCGPoint: appKitToCGPoint(macCenterAppKit), showHalo: true)
+
+        if switchInputToDisplayPort {
+            ExternalDisplayDDCController.shared.switchExternalInputToDisplayPort()
+        }
+        return gathered.count
+    }
+
+    /// Restores previously gathered windows back to their original external monitor positions.
+    @discardableResult
+    static func restoreGatheredWindowsToExternal() -> Int {
+        guard SuperDockPermissions.hasAccessibility, !savedExternalFrames.isEmpty else { return 0 }
+        var restored = 0
+        for saved in savedExternalFrames {
+            let appElem = AXUIElementCreateApplication(saved.pid)
+            let wins = axWindows(for: saved.pid)
+            if let match = wins.first(where: { $0.windowID == saved.windowID }) ?? wins.first {
+                setAXFrame(saved.originalFrameCG, on: match.element, appElem: appElem)
+                restored += 1
+            }
+        }
+        savedExternalFrames.removeAll()
+        return restored
     }
 
     /// Fetches window list and live thumbnails asynchronously via ScreenCaptureKit (with CGWindowList fallback).
