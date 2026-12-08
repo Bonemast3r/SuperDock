@@ -37,6 +37,7 @@ final class SuperDockPrefsModel: ObservableObject {
     @Published var externalDisplayBrightness: Double
     @Published var gatherAlsoSwitchesToDP: Bool
     @Published var gatherWindowsHotkey: HotkeyCombo
+    @Published var returnToExternalHotkey: HotkeyCombo
 
     @Published var skipPrimaryDisplay: Bool
     @Published var hideNativeDock: Bool
@@ -82,6 +83,7 @@ final class SuperDockPrefsModel: ObservableObject {
         externalDisplayBrightness = Double(s.externalDisplayBrightness)
         gatherAlsoSwitchesToDP = s.gatherAlsoSwitchesToDP
         gatherWindowsHotkey = s.gatherWindowsHotkey
+        returnToExternalHotkey = s.returnToExternalHotkey
 
         skipPrimaryDisplay = s.skipPrimaryDisplay
         hideNativeDock = s.isNativeDockAutohideEnabled
@@ -124,6 +126,7 @@ final class SuperDockPrefsModel: ObservableObject {
         externalDisplayBrightness = Double(s.externalDisplayBrightness)
         gatherAlsoSwitchesToDP = s.gatherAlsoSwitchesToDP
         gatherWindowsHotkey = s.gatherWindowsHotkey
+        returnToExternalHotkey = s.returnToExternalHotkey
 
         skipPrimaryDisplay = s.skipPrimaryDisplay
         hideNativeDock = s.isNativeDockAutohideEnabled
@@ -905,36 +908,51 @@ private struct ExternalDisplayDDCCard: View {
 
                 Divider()
 
-                // 1-click / 1-hotkey KVM switch: Gather all windows to MacBook + optional DisplayPort switch
-                HStack(spacing: 8) {
-                    Button {
-                        WindowManagerEngine.gatherAllWindowsToPrimary(switchInputToDisplayPort: model.gatherAlsoSwitchesToDP)
-                        model.refreshPermissionsAndScreens()
-                    } label: {
-                        Label("Tout ramener sur MacBook", systemImage: "laptopcomputer.and.arrow.down")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-
-                    if WindowManagerEngine.hasSavedExternalWindows {
+                // 1-click / 1-hotkey KVM switch: MacBook ⇄ DisplayPort / USB-C
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
                         Button {
-                            WindowManagerEngine.restoreGatheredWindowsToExternal()
+                            WindowManagerEngine.gatherAllWindowsToPrimary(switchInputToDisplayPort: model.gatherAlsoSwitchesToDP)
                             model.refreshPermissionsAndScreens()
                         } label: {
-                            Label("Renvoyer sur externe", systemImage: "display")
+                            Label("Tout ramener sur MacBook", systemImage: "laptopcomputer.and.arrow.down")
                         }
+                        .buttonStyle(.borderedProminent)
                         .controlSize(.small)
+
+                        Spacer()
+
+                        HotkeyRecorderRepresentable(combo: $model.gatherWindowsHotkey, isEnabled: true) { combo in
+                            DockSettings.shared.gatherWindowsHotkey = combo
+                        }
+                        .frame(width: 118, height: 22)
                     }
 
-                    Spacer()
+                    HStack(spacing: 8) {
+                        Button {
+                            WindowManagerEngine.restoreGatheredWindowsToExternal(switchInputToUSBC: true)
+                            model.refreshPermissionsAndScreens()
+                        } label: {
+                            Label(
+                                WindowManagerEngine.hasSavedExternalWindows
+                                    ? "Revenir sur Mac (USB-C) & renvoyer"
+                                    : "Revenir sur Mac (USB-C)",
+                                systemImage: "display"
+                            )
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
 
-                    HotkeyRecorderRepresentable(combo: $model.gatherWindowsHotkey, isEnabled: true) { combo in
-                        DockSettings.shared.gatherWindowsHotkey = combo
+                        Spacer()
+
+                        HotkeyRecorderRepresentable(combo: $model.returnToExternalHotkey, isEnabled: true) { combo in
+                            DockSettings.shared.returnToExternalHotkey = combo
+                        }
+                        .frame(width: 118, height: 22)
                     }
-                    .frame(width: 118, height: 22)
                 }
 
-                Toggle("Basculer aussi la source de l'écran externe sur DisplayPort (DDC/CI)", isOn: $model.gatherAlsoSwitchesToDP)
+                Toggle("Basculer aussi la source écran en DDC/CI (DisplayPort ⇄ USB-C)", isOn: $model.gatherAlsoSwitchesToDP)
                     .font(.system(size: 11.5))
                     .onChange(of: model.gatherAlsoSwitchesToDP) { _, val in
                         DockSettings.shared.gatherAlsoSwitchesToDP = val

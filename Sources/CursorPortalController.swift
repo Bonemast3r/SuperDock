@@ -22,6 +22,11 @@ struct HotkeyCombo: Equatable, Codable {
         carbonModifiers: UInt32(optionKey | cmdKey)
     )
 
+    static let defaultReturnToExternal = HotkeyCombo(
+        keyCode: UInt32(kVK_ANSI_U),
+        carbonModifiers: UInt32(optionKey | cmdKey)
+    )
+
     static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
         var mods: UInt32 = 0
         if flags.contains(.command) { mods |= UInt32(cmdKey) }
@@ -167,11 +172,13 @@ final class CursorPortalController {
     private static let teleportHotkeyID: UInt32 = 1
     private static let moveWindowHotkeyID: UInt32 = 2
     private static let gatherWindowsHotkeyID: UInt32 = 3
+    private static let returnToExternalHotkeyID: UInt32 = 4
 
     private var eventHandlerRef: EventHandlerRef?
     private var teleportHotKeyRef: EventHotKeyRef?
     private var moveWindowHotKeyRef: EventHotKeyRef?
     private var gatherWindowsHotKeyRef: EventHotKeyRef?
+    private var returnToExternalHotKeyRef: EventHotKeyRef?
 
     private var lastCursorPosByDisplayID: [CGDirectDisplayID: CGPoint] = [:]
     private let halo = CursorHaloOverlay()
@@ -323,6 +330,23 @@ final class CursorPortalController {
                 gatherWindowsHotKeyRef = ref
             }
         }
+
+        do {
+            let combo = settings.returnToExternalHotkey
+            let hotKeyID = EventHotKeyID(signature: Self.hotkeySignature, id: Self.returnToExternalHotkeyID)
+            var ref: EventHotKeyRef?
+            let status = RegisterEventHotKey(
+                combo.keyCode,
+                combo.carbonModifiers,
+                hotKeyID,
+                GetApplicationEventTarget(),
+                0,
+                &ref
+            )
+            if status == noErr {
+                returnToExternalHotKeyRef = ref
+            }
+        }
     }
 
     private func unregisterHotkeys() {
@@ -337,6 +361,10 @@ final class CursorPortalController {
         if let ref = gatherWindowsHotKeyRef {
             UnregisterEventHotKey(ref)
             gatherWindowsHotKeyRef = nil
+        }
+        if let ref = returnToExternalHotKeyRef {
+            UnregisterEventHotKey(ref)
+            returnToExternalHotKeyRef = nil
         }
     }
 
@@ -367,6 +395,8 @@ final class CursorPortalController {
                     WindowManagerEngine.moveFrontmostWindowToNextScreen()
                 } else if hkID.id == CursorPortalController.gatherWindowsHotkeyID {
                     WindowManagerEngine.gatherAllWindowsToPrimary(switchInputToDisplayPort: DockSettings.shared.gatherAlsoSwitchesToDP)
+                } else if hkID.id == CursorPortalController.returnToExternalHotkeyID {
+                    WindowManagerEngine.restoreGatheredWindowsToExternal(switchInputToUSBC: true)
                 }
             }
             return noErr

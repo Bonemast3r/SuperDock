@@ -193,15 +193,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(gatherItem)
 
-        if WindowManagerEngine.hasSavedExternalWindows {
-            let restoreExtItem = NSMenuItem(
-                title: "Renvoyer les fenêtres sur l'écran externe",
-                action: #selector(onRestoreExternalMenu),
-                keyEquivalent: ""
-            )
-            restoreExtItem.target = self
-            menu.addItem(restoreExtItem)
+        let restoreExtTitle = WindowManagerEngine.hasSavedExternalWindows
+            ? "Revenir sur Mac (USB-C) & renvoyer fenêtres (\(settings.returnToExternalHotkey.displayString))"
+            : "Revenir sur Mac (USB-C) (\(settings.returnToExternalHotkey.displayString))"
+        let restoreExtItem = NSMenuItem(
+            title: restoreExtTitle,
+            action: #selector(onRestoreExternalMenu),
+            keyEquivalent: ""
+        )
+        restoreExtItem.target = self
+        if let disp = NSImage(systemSymbolName: "display", accessibilityDescription: nil) {
+            disp.isTemplate = true
+            restoreExtItem.image = disp
         }
+        menu.addItem(restoreExtItem)
 
         let snapParent = NSMenuItem(title: "Disposition des fenêtres", action: nil, keyEquivalent: "")
         if let gridImg = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil) {
@@ -285,7 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func onRestoreExternalMenu() {
-        WindowManagerEngine.restoreGatheredWindowsToExternal()
+        WindowManagerEngine.restoreGatheredWindowsToExternal(switchInputToUSBC: true)
     }
 
     @objc private func toggleSecondaryMenuBar() {

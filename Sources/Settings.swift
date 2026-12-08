@@ -176,6 +176,7 @@ final class DockSettings {
         static let externalDisplayVolume = "externalDisplayVolume"
         static let externalDisplayBrightness = "externalDisplayBrightness"
         static let gatherWindowsHotkey = "gatherWindowsHotkey"
+        static let returnToExternalHotkey = "returnToExternalHotkey"
         static let gatherAlsoSwitchesToDP = "gatherAlsoSwitchesToDP"
     }
 
@@ -421,6 +422,23 @@ final class DockSettings {
         set {
             if let data = try? JSONEncoder().encode(newValue) {
                 defaults.set(data, forKey: Keys.gatherWindowsHotkey)
+            }
+            CursorPortalController.shared.reloadHotkeys()
+            onChange?()
+        }
+    }
+
+    var returnToExternalHotkey: HotkeyCombo {
+        get {
+            if let data = defaults.data(forKey: Keys.returnToExternalHotkey),
+               let combo = try? JSONDecoder().decode(HotkeyCombo.self, from: data) {
+                return combo
+            }
+            return .defaultReturnToExternal
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Keys.returnToExternalHotkey)
             }
             CursorPortalController.shared.reloadHotkeys()
             onChange?()

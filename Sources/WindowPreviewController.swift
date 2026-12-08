@@ -534,21 +534,39 @@ enum WindowManagerEngine {
         return gathered.count
     }
 
-    /// Restores previously gathered windows back to their original external monitor positions.
+    /// Switches the external monitor back to USB-C (if requested) and restores previously gathered windows
+    /// back to their original external monitor positions.
     @discardableResult
-    static func restoreGatheredWindowsToExternal() -> Int {
-        guard SuperDockPermissions.hasAccessibility, !savedExternalFrames.isEmpty else { return 0 }
-        var restored = 0
-        for saved in savedExternalFrames {
-            let appElem = AXUIElementCreateApplication(saved.pid)
-            let wins = axWindows(for: saved.pid)
-            if let match = wins.first(where: { $0.windowID == saved.windowID }) ?? wins.first {
-                setAXFrame(saved.originalFrameCG, on: match.element, appElem: appElem)
-                restored += 1
-            }
+    static func restoreGatheredWindowsToExternal(switchInputToUSBC: Bool = false) -> Int {
+        if switchInputToUSBC {
+            ExternalDisplayDDCController.shared.switchExternalInputToUSBC()
         }
+        guard SuperDockPermissions.hasAccessibility, !savedExternalFrames.isEmpty else { return 0 }
+
+        let framesToRestore = savedExternalFrames
         savedExternalFrames.removeAll()
-        return restored
+
+        let applyRestore: () -> Int = {
+            var restored = 0
+            for saved in framesToRestore {
+                let appElem = AXUIElementCreateApplication(saved.pid)
+                let wins = axWindows(for: saved.pid)
+                if let match = wins.first(where: { $0.windowID == saved.windowID }) ?? wins.first {
+                    setAXFrame(saved.originalFrameCG, on: match.element, appElem: appElem)
+                    restored += 1
+                }
+            }
+            return restored
+        }
+
+        if switchInputToUSBC {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                _ = applyRestore()
+            }
+            return framesToRestore.count
+        } else {
+            return applyRestore()
+        }
     }
 
     /// Fetches window list and live thumbnails asynchronously via ScreenCaptureKit (with CGWindowList fallback).
