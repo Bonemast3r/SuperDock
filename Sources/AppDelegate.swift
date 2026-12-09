@@ -55,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         CursorPortalController.shared.start()
         WindowSnapperController.shared.start()
         ExternalDisplayDDCController.shared.start()
+        WindowPreviewController.shared.start()
 
         // On a single-screen MacBook (where the camera notch often hides extra menu bar items),
         // open Preferences on manual launch so the user sees immediate feedback without stealing focus at login.
@@ -69,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         CursorPortalController.shared.stop()
         WindowSnapperController.shared.stop()
         ExternalDisplayDDCController.shared.stop()
+        WindowPreviewController.shared.stop()
         WindowPreviewController.shared.hideImmediately()
     }
 

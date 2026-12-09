@@ -8,6 +8,14 @@ import ApplicationServices
 @_silgen_name("_AXUIElementGetWindow")
 private func _AXUIElementGetWindow(_ element: AXUIElement, _ windowID: UnsafeMutablePointer<CGWindowID>) -> AXError
 
+#if !APP_STORE
+@_silgen_name("CGSMainConnectionID")
+private func _SuperDockCGSMainConnectionID() -> Int32
+
+@_silgen_name("CGSCopySpacesForWindows")
+private func _SuperDockCGSCopySpacesForWindows(_ cid: Int32, _ mask: Int32, _ wids: CFArray) -> CFArray?
+#endif
+
 // MARK: - Permissions Helper
 
 enum SuperDockPermissions {
@@ -61,11 +69,61 @@ struct AppWindowPreviewItem: Identifiable {
     var thumbnail: NSImage?
 }
 
+/// Pure window attributes used to filter out macOS/Electron/Chromium hidden proxy and overlay windows.
+struct WindowPreviewCandidate {
+    let windowLayer: Int
+    let frame: CGRect
+    let cgAlpha: Double
+    let isOnScreen: Bool
+    let title: String
+    let hasAXEntry: Bool
+    let axMinimized: Bool
+    /// `nil` when Space membership lookup is unavailable; otherwise the macOS Space IDs containing this window.
+    let spaceIDs: [Int]?
+}
+
+enum WindowPreviewFilter {
+    /// Returns true when a window represents a real user-facing or minimized window rather than a hidden proxy/overlay.
+    static func shouldInclude(_ c: WindowPreviewCandidate, hasAccessibility: Bool) -> Bool {
+        guard c.windowLayer == 0 else { return false }
+        guard c.cgAlpha > 0.05 else { return false }
+
+        if c.hasAXEntry {
+            return c.frame.width >= 60 && c.frame.height >= 60
+        }
+
+        // Windows absent from Accessibility must clear full-window size bounds (drops 64x64 Dock proxies & menu/status strips).
+        guard c.frame.width >= 100 && c.frame.height >= 100 else { return false }
+
+        // Off-screen windows belonging to zero macOS Spaces are closed/ordered-out windows kept in memory by Electron/AppKit.
+        if let spaceIDs = c.spaceIDs, !c.isOnScreen && spaceIDs.isEmpty {
+            return false
+        }
+
+        let trimmedTitle = c.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !c.isOnScreen && trimmedTitle.isEmpty {
+            // When Accessibility is active, real untitled windows on the current Space or minimized are in AX;
+            // remaining off-screen untitled windows are cached panels/backing NSWindows.
+            if hasAccessibility || c.spaceIDs == nil {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Only Accessibility-confirmed minimized windows carry the minimized badge so windows on other Spaces stay unbadged.
+    static func resolvedIsMinimized(_ c: WindowPreviewCandidate) -> Bool {
+        c.hasAXEntry ? c.axMinimized : false
+    }
+}
+
 // MARK: - Window Manager Engine (Discovery, Focus, Close, Minimize, Move Screen)
 
 enum WindowManagerEngine {
 
     private static var thumbnailCache: [CGWindowID: NSImage] = [:]
+    private static var thumbnailOrder: [CGWindowID] = []
+    private static let maxCachedThumbnails = 64
     private static let cacheLock = NSLock()
     private static var savedExternalFrames: [(pid: pid_t, windowID: CGWindowID, originalFrameCG: CGRect)] = []
 
@@ -73,19 +131,36 @@ enum WindowManagerEngine {
         !savedExternalFrames.isEmpty
     }
 
-    private static func cachedThumbnail(for wid: CGWindowID) -> NSImage? {
+    static func cachedThumbnail(for wid: CGWindowID) -> NSImage? {
         cacheLock.lock()
         defer { cacheLock.unlock() }
-        return thumbnailCache[wid]
+        guard let image = thumbnailCache[wid] else { return nil }
+        if let idx = thumbnailOrder.firstIndex(of: wid) {
+            thumbnailOrder.remove(at: idx)
+            thumbnailOrder.append(wid)
+        }
+        return image
     }
 
-    private static func storeThumbnail(_ image: NSImage, for wid: CGWindowID) {
+    static func storeThumbnail(_ image: NSImage, for wid: CGWindowID) {
         cacheLock.lock()
         defer { cacheLock.unlock() }
-        if thumbnailCache.count > 48 {
-            thumbnailCache.removeAll()
+        if let idx = thumbnailOrder.firstIndex(of: wid) {
+            thumbnailOrder.remove(at: idx)
         }
+        thumbnailOrder.append(wid)
         thumbnailCache[wid] = image
+        while thumbnailOrder.count > maxCachedThumbnails {
+            let evicted = thumbnailOrder.removeFirst()
+            thumbnailCache.removeValue(forKey: evicted)
+        }
+    }
+
+    static func clearThumbnailCacheForTesting() {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        thumbnailCache.removeAll()
+        thumbnailOrder.removeAll()
     }
 
     static func resolveRunningApplication(for item: DockItem) -> NSRunningApplication? {
@@ -569,6 +644,60 @@ enum WindowManagerEngine {
         }
     }
 
+    private static func cgWindowInfoByID(for pid: pid_t) -> (orderedIDs: [CGWindowID], dicts: [CGWindowID: [String: Any]]) {
+        guard let rawList = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return ([], [:])
+        }
+        var orderedIDs: [CGWindowID] = []
+        var dicts: [CGWindowID: [String: Any]] = [:]
+        for dict in rawList {
+            guard let ownerPID = dict[kCGWindowOwnerPID as String] as? pid_t, ownerPID == pid,
+                  let wid = dict[kCGWindowNumber as String] as? CGWindowID else { continue }
+            orderedIDs.append(wid)
+            dicts[wid] = dict
+        }
+        return (orderedIDs, dicts)
+    }
+
+    private static func spaceIDs(for windowID: CGWindowID) -> [Int]? {
+        #if !APP_STORE
+        let cid = _SuperDockCGSMainConnectionID()
+        let arr = [NSNumber(value: windowID)] as CFArray
+        // Mask 0x7 queries current + other + user/fullscreen Spaces so ordered-out backing windows return [].
+        guard let raw = _SuperDockCGSCopySpacesForWindows(cid, 0x7, arr) as? [NSNumber] else {
+            return nil
+        }
+        return raw.map { $0.intValue }
+        #else
+        return nil
+        #endif
+    }
+
+    private static func previewCandidate(
+        windowID: CGWindowID,
+        layer: Int,
+        frame: CGRect,
+        rawTitle: String,
+        scIsOnScreen: Bool?,
+        cgDict: [String: Any]?,
+        axMeta: (title: String, isMinimized: Bool, frameCG: CGRect)?
+    ) -> WindowPreviewCandidate {
+        let alpha = (cgDict?[kCGWindowAlpha as String] as? Double) ?? 1.0
+        let cgOnScreen = (cgDict?[kCGWindowIsOnscreen as String] as? Bool) ?? false
+        let isOnScreen = scIsOnScreen ?? cgOnScreen
+        let spaces = (axMeta == nil && !isOnScreen) ? spaceIDs(for: windowID) : nil
+        return WindowPreviewCandidate(
+            windowLayer: layer,
+            frame: frame,
+            cgAlpha: alpha,
+            isOnScreen: isOnScreen,
+            title: rawTitle,
+            hasAXEntry: axMeta != nil,
+            axMinimized: axMeta?.isMinimized ?? false,
+            spaceIDs: spaces
+        )
+    }
+
     /// Fetches window list and live thumbnails asynchronously via ScreenCaptureKit (with CGWindowList fallback).
     static func fetchWindowPreviews(for item: DockItem) async -> [AppWindowPreviewItem] {
         guard let app = resolveRunningApplication(for: item) else { return [] }
@@ -576,12 +705,14 @@ enum WindowManagerEngine {
         let appName = app.localizedName ?? item.label
         let appIcon = item.icon
 
+        let hasAX = SuperDockPermissions.hasAccessibility
         let axList = axWindows(for: pid)
         var axByID: [CGWindowID: (title: String, isMinimized: Bool, frameCG: CGRect)] = [:]
         for entry in axList where entry.windowID != 0 {
             axByID[entry.windowID] = (entry.title, entry.isMinimized, entry.frameCG)
         }
 
+        let cgInfo = cgWindowInfoByID(for: pid)
         let multiScreen = NSScreen.screens.count > 1
 
         if #available(macOS 14.0, *) {
@@ -589,46 +720,33 @@ enum WindowManagerEngine {
                 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
                 SuperDockPermissions.lastScreenCaptureSucceeded = true
                 let scWindows = content.windows.filter { win in
-                    guard win.owningApplication?.processID == pid else { return false }
-                    guard win.windowLayer == 0 else { return false }
-                    guard win.frame.width >= 60, win.frame.height >= 60 else { return false }
-                    return true
+                    win.owningApplication?.processID == pid
                 }
 
                 var items: [AppWindowPreviewItem] = []
                 for scWin in scWindows {
                     let wid = scWin.windowID
                     let axMeta = axByID[wid]
-                    let title = (axMeta?.title.isEmpty == false ? axMeta?.title : scWin.title) ?? appName
-                    let finalTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? appName : title
-                    let frameCG = axMeta?.frameCG ?? scWin.frame
-                    let screenName = multiScreen ? screenContaining(cgRect: frameCG)?.localizedName : nil
-                    let isMin = axMeta?.isMinimized ?? (!scWin.isOnScreen)
+                    let cgDict = cgInfo.dicts[wid]
+                    let rawTitle = (axMeta?.title.isEmpty == false ? axMeta?.title : (scWin.title ?? (cgDict?[kCGWindowName as String] as? String))) ?? ""
+                    let candidate = previewCandidate(
+                        windowID: wid,
+                        layer: scWin.windowLayer,
+                        frame: axMeta?.frameCG ?? scWin.frame,
+                        rawTitle: rawTitle,
+                        scIsOnScreen: scWin.isOnScreen,
+                        cgDict: cgDict,
+                        axMeta: axMeta
+                    )
+                    guard WindowPreviewFilter.shouldInclude(candidate, hasAccessibility: hasAX) else { continue }
 
-                    var thumb: NSImage? = nil
-                    let filter = SCContentFilter(desktopIndependentWindow: scWin)
-                    let cfg = SCStreamConfiguration()
-                    let scale: CGFloat = 2.0
-                    let maxW: CGFloat = 260 * scale
-                    let maxH: CGFloat = 165 * scale
-                    let aspect = max(0.3, scWin.frame.width / max(1, scWin.frame.height))
-                    if aspect >= maxW / maxH {
-                        cfg.width = Int(maxW)
-                        cfg.height = max(1, Int(maxW / aspect))
-                    } else {
-                        cfg.height = Int(maxH)
-                        cfg.width = max(1, Int(maxH * aspect))
-                    }
-                    cfg.showsCursor = false
-                    cfg.scalesToFit = true
-                    cfg.captureResolution = .nominal
-                    if let cgImg = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) {
-                        let img = NSImage(cgImage: cgImg, size: NSSize(width: CGFloat(cfg.width) / scale, height: CGFloat(cfg.height) / scale))
-                        storeThumbnail(img, for: wid)
-                        thumb = img
-                    } else {
-                        thumb = cachedThumbnail(for: wid)
-                    }
+                    let trimmedTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let finalTitle = trimmedTitle.isEmpty ? appName : trimmedTitle
+                    let frameCG = candidate.frame
+                    let screenName = multiScreen ? screenContaining(cgRect: frameCG)?.localizedName : nil
+                    let isMin = WindowPreviewFilter.resolvedIsMinimized(candidate)
+
+                    let thumb = await captureThumbnail(for: scWin) ?? cachedThumbnail(for: wid)
 
                     items.append(AppWindowPreviewItem(
                         id: wid,
@@ -642,9 +760,7 @@ enum WindowManagerEngine {
                         thumbnail: thumb
                     ))
                 }
-                if !items.isEmpty {
-                    return items
-                }
+                return items
             } catch {
                 // Fall through to CGWindowList metadata-only cards
             }
@@ -652,32 +768,104 @@ enum WindowManagerEngine {
 
         // Fallback: CGWindowList / AX metadata without live screenshot (when Screen Recording not yet granted)
         var fallbackItems: [AppWindowPreviewItem] = []
-        if let rawList = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
-            for dict in rawList {
-                guard let ownerPID = dict[kCGWindowOwnerPID as String] as? pid_t, ownerPID == pid else { continue }
-                guard let layer = dict[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
-                guard let wid = dict[kCGWindowNumber as String] as? CGWindowID else { continue }
-                guard let boundsDict = dict[kCGWindowBounds as String] as? [String: Any],
-                      let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
-                      bounds.width >= 60, bounds.height >= 60 else { continue }
-                let axMeta = axByID[wid]
-                let rawTitle = (axMeta?.title.isEmpty == false ? axMeta?.title : (dict[kCGWindowName as String] as? String)) ?? appName
-                let finalTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? appName : rawTitle
-                let screenName = multiScreen ? screenContaining(cgRect: bounds)?.localizedName : nil
-                fallbackItems.append(AppWindowPreviewItem(
-                    id: wid,
-                    pid: pid,
-                    appName: appName,
-                    appIcon: appIcon,
-                    title: finalTitle,
-                    frameCG: bounds,
-                    screenName: screenName,
-                    isMinimized: axMeta?.isMinimized ?? false,
-                    thumbnail: nil
-                ))
-            }
+        for wid in cgInfo.orderedIDs {
+            guard let dict = cgInfo.dicts[wid],
+                  let layer = dict[kCGWindowLayer as String] as? Int,
+                  let boundsDict = dict[kCGWindowBounds as String] as? [String: Any],
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else { continue }
+            let axMeta = axByID[wid]
+            let rawTitle = (axMeta?.title.isEmpty == false ? axMeta?.title : (dict[kCGWindowName as String] as? String)) ?? ""
+            let candidate = previewCandidate(
+                windowID: wid,
+                layer: layer,
+                frame: axMeta?.frameCG ?? bounds,
+                rawTitle: rawTitle,
+                scIsOnScreen: nil,
+                cgDict: dict,
+                axMeta: axMeta
+            )
+            guard WindowPreviewFilter.shouldInclude(candidate, hasAccessibility: hasAX) else { continue }
+
+            let trimmedTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let finalTitle = trimmedTitle.isEmpty ? appName : trimmedTitle
+            let screenName = multiScreen ? screenContaining(cgRect: candidate.frame)?.localizedName : nil
+            fallbackItems.append(AppWindowPreviewItem(
+                id: wid,
+                pid: pid,
+                appName: appName,
+                appIcon: appIcon,
+                title: finalTitle,
+                frameCG: candidate.frame,
+                screenName: screenName,
+                isMinimized: WindowPreviewFilter.resolvedIsMinimized(candidate),
+                thumbnail: nil
+            ))
         }
         return fallbackItems
+    }
+
+    @available(macOS 14.0, *)
+    private static func captureThumbnail(for scWin: SCWindow) async -> NSImage? {
+        let filter = SCContentFilter(desktopIndependentWindow: scWin)
+        let cfg = SCStreamConfiguration()
+        let scale: CGFloat = 2.0
+        let maxW: CGFloat = 260 * scale
+        let maxH: CGFloat = 165 * scale
+        let aspect = max(0.3, scWin.frame.width / max(1, scWin.frame.height))
+        if aspect >= maxW / maxH {
+            cfg.width = Int(maxW)
+            cfg.height = max(1, Int(maxW / aspect))
+        } else {
+            cfg.height = Int(maxH)
+            cfg.width = max(1, Int(maxH * aspect))
+        }
+        cfg.showsCursor = false
+        cfg.scalesToFit = true
+        cfg.captureResolution = .nominal
+        guard let cgImg = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) else {
+            return nil
+        }
+        let img = NSImage(cgImage: cgImg, size: NSSize(width: CGFloat(cfg.width) / scale, height: CGFloat(cfg.height) / scale))
+        storeThumbnail(img, for: scWin.windowID)
+        return img
+    }
+
+    /// Pre-captures currently visible on-screen windows while active so switching Spaces/fullscreen preserves previews.
+    @available(macOS 14.0, *)
+    static func warmOnScreenThumbnails(targetPID: pid_t? = nil) async {
+        guard DockSettings.shared.windowPreviewsEnabled,
+              CGPreflightScreenCaptureAccess() || SuperDockPermissions.lastScreenCaptureSucceeded else {
+            return
+        }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else {
+            return
+        }
+        SuperDockPermissions.lastScreenCaptureSucceeded = true
+
+        var alphaByID: [CGWindowID: Double] = [:]
+        if let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            for dict in rawList {
+                if let wid = dict[kCGWindowNumber as String] as? CGWindowID,
+                   let alpha = dict[kCGWindowAlpha as String] as? Double {
+                    alphaByID[wid] = alpha
+                }
+            }
+        }
+
+        var captured = 0
+        for scWin in content.windows {
+            if Task.isCancelled || captured >= 12 { break }
+            guard let ownerPID = scWin.owningApplication?.processID,
+                  ownerPID != ownPID,
+                  targetPID == nil || ownerPID == targetPID else { continue }
+            guard scWin.windowLayer == 0,
+                  scWin.isOnScreen,
+                  scWin.frame.width >= 100, scWin.frame.height >= 100,
+                  (alphaByID[scWin.windowID] ?? 1.0) > 0.05 else { continue }
+            _ = await captureThumbnail(for: scWin)
+            captured += 1
+        }
     }
 }
 
@@ -937,6 +1125,9 @@ final class WindowPreviewController {
     private var showWorkItem: DispatchWorkItem?
     private var hideWorkItem: DispatchWorkItem?
     private var fetchTask: Task<Void, Never>?
+    private var warmWorkItem: DispatchWorkItem?
+    private var warmTask: Task<Void, Never>?
+    private var workspaceObservers: [NSObjectProtocol] = []
 
     private(set) var isPointerInsidePanel: Bool = false
 
@@ -969,6 +1160,72 @@ final class WindowPreviewController {
 
         panel.contentView?.addSubview(effectView)
         applyAppearance()
+    }
+
+    func start() {
+        stop()
+        let nc = NSWorkspace.shared.notificationCenter
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+
+        workspaceObservers.append(
+            nc.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                let pid = app?.processIdentifier
+                if let pid, pid != ownPID {
+                    self?.scheduleCacheWarm(delay: 0.0, targetPID: pid)
+                }
+            }
+        )
+        workspaceObservers.append(
+            nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                let pid = app?.processIdentifier
+                self?.scheduleCacheWarm(delay: 0.25, targetPID: (pid == ownPID ? nil : pid))
+            }
+        )
+        workspaceObservers.append(
+            nc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.scheduleCacheWarm(delay: 0.35, targetPID: nil)
+            }
+        )
+
+        scheduleCacheWarm(delay: 0.8, targetPID: nil)
+    }
+
+    func stop() {
+        let nc = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers {
+            nc.removeObserver(obs)
+        }
+        workspaceObservers.removeAll()
+        warmWorkItem?.cancel()
+        warmWorkItem = nil
+        warmTask?.cancel()
+        warmTask = nil
+    }
+
+    private func scheduleCacheWarm(delay: TimeInterval, targetPID: pid_t?) {
+        guard DockSettings.shared.windowPreviewsEnabled else { return }
+        if delay <= 0 {
+            Task.detached(priority: .utility) {
+                if #available(macOS 14.0, *) {
+                    await WindowManagerEngine.warmOnScreenThumbnails(targetPID: targetPID)
+                }
+            }
+            return
+        }
+        warmWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.warmTask?.cancel()
+            self.warmTask = Task.detached(priority: .utility) {
+                if #available(macOS 14.0, *) {
+                    await WindowManagerEngine.warmOnScreenThumbnails(targetPID: targetPID)
+                }
+            }
+        }
+        warmWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     func applyAppearance() {

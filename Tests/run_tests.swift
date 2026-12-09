@@ -1794,6 +1794,140 @@ func testV170PerDisplayDockPosition() {
     ), "Bottom window staying within visibleFrame.maxY (695) must pass verification")
 }
 
+func testWindowPreviewPhantomFiltering() {
+    // 1. Real window on active Space (AX present, on-screen)
+    let realActive = WindowPreviewCandidate(
+        windowLayer: 0,
+        frame: CGRect(x: 0, y: 33, width: 1728, height: 1084),
+        cgAlpha: 1.0,
+        isOnScreen: true,
+        title: "Antigravity",
+        hasAXEntry: true,
+        axMinimized: false,
+        spaceIDs: nil
+    )
+    expect(WindowPreviewFilter.shouldInclude(realActive, hasAccessibility: true),
+           "Real active AX window must be included")
+    expect(!WindowPreviewFilter.resolvedIsMinimized(realActive),
+           "Active AX window must not be marked minimized")
+
+    // 2. Real minimized window (AX present with axMinimized=true)
+    let realMinimized = WindowPreviewCandidate(
+        windowLayer: 0,
+        frame: CGRect(x: 868, y: 120, width: 860, height: 499),
+        cgAlpha: 1.0,
+        isOnScreen: false,
+        title: "Terminal",
+        hasAXEntry: true,
+        axMinimized: true,
+        spaceIDs: nil
+    )
+    expect(WindowPreviewFilter.shouldInclude(realMinimized, hasAccessibility: true),
+           "Real minimized AX window must be included")
+    expect(WindowPreviewFilter.resolvedIsMinimized(realMinimized),
+           "Minimized AX window must carry minimized state")
+
+    // 3. Real titled window on another Space (absent from AX, belongs to a real Space, not minimized)
+    let otherSpaceBrave = WindowPreviewCandidate(
+        windowLayer: 0,
+        frame: CGRect(x: 0, y: 33, width: 1728, height: 1084),
+        cgAlpha: 1.0,
+        isOnScreen: false,
+        title: "Gmail - Brave",
+        hasAXEntry: false,
+        axMinimized: false,
+        spaceIDs: [1508]
+    )
+    expect(WindowPreviewFilter.shouldInclude(otherSpaceBrave, hasAccessibility: true),
+           "Real titled window on another Space must still appear")
+    expect(!WindowPreviewFilter.resolvedIsMinimized(otherSpaceBrave),
+           "Window on another Space without AX must NOT be falsely marked minimized")
+
+    // 4. Brave invisible Chromium overlay (alpha == 0.0, 1728x68)
+    let invisibleOverlay = WindowPreviewCandidate(
+        windowLayer: 0,
+        frame: CGRect(x: 0, y: 33, width: 1728, height: 68),
+        cgAlpha: 0.0,
+        isOnScreen: true,
+        title: "",
+        hasAXEntry: false,
+        axMinimized: false,
+        spaceIDs: [1508]
+    )
+    expect(!WindowPreviewFilter.shouldInclude(invisibleOverlay, hasAccessibility: true),
+           "Invisible alpha=0 overlay window must be filtered out")
+
+    // 5. macOS 64x64 Dock/AppKit proxy window present on Brave, Gemini, Finder, Terminal
+    let proxy64 = WindowPreviewCandidate(
+        windowLayer: 0,
+        frame: CGRect(x: 0, y: 617, width: 64, height: 64),
+        cgAlpha: 1.0,
+        isOnScreen: false,
+        title: "",
+        hasAXEntry: false,
+        axMinimized: false,
+        spaceIDs: []
+    )
+    expect(!WindowPreviewFilter.shouldInclude(proxy64, hasAccessibility: true),
+           "64x64 system proxy window must be filtered out")
+
+    // 6. Electron/SwiftUI closed or hidden backing windows (500x500 / 800x600 with spaces=[])
+    let antigravity500 = WindowPreviewCandidate(
+        windowLayer: 0,
+        frame: CGRect(x: 0, y: 617, width: 500, height: 500),
+        cgAlpha: 1.0,
+        isOnScreen: false,
+        title: "",
+        hasAXEntry: false,
+        axMinimized: false,
+        spaceIDs: []
+    )
+    let closedClaude = WindowPreviewCandidate(
+        windowLayer: 0,
+        frame: CGRect(x: 0, y: 39, width: 1722, height: 984),
+        cgAlpha: 1.0,
+        isOnScreen: false,
+        title: "Claude",
+        hasAXEntry: false,
+        axMinimized: false,
+        spaceIDs: []
+    )
+    expect(!WindowPreviewFilter.shouldInclude(antigravity500, hasAccessibility: true),
+           "500x500 offscreen backing window with no Space must be filtered out")
+    expect(!WindowPreviewFilter.shouldInclude(closedClaude, hasAccessibility: false),
+           "Ordered-out window belonging to zero Spaces must be filtered out even without AX")
+
+    // 7. Cached off-screen untitled AppKit panel (e.g. Terminal 454x416)
+    let terminalPanel = WindowPreviewCandidate(
+        windowLayer: 0,
+        frame: CGRect(x: 955, y: 545, width: 454, height: 416),
+        cgAlpha: 1.0,
+        isOnScreen: false,
+        title: "",
+        hasAXEntry: false,
+        axMinimized: false,
+        spaceIDs: [1]
+    )
+    expect(!WindowPreviewFilter.shouldInclude(terminalPanel, hasAccessibility: true),
+           "Offscreen untitled non-AX panel must be filtered out when Accessibility is granted")
+
+    // 8. LRU thumbnail cache retains recently accessed thumbnails past capacity without wiping all entries
+    WindowManagerEngine.clearThumbnailCacheForTesting()
+    let img = NSImage(size: NSSize(width: 10, height: 10))
+    for wid in UInt32(1)...UInt32(64) {
+        WindowManagerEngine.storeThumbnail(img, for: wid)
+    }
+    _ = WindowManagerEngine.cachedThumbnail(for: 1) // promote wid=1 to most-recently-used
+    WindowManagerEngine.storeThumbnail(img, for: 65) // should evict wid=2, NOT wid=1 or 64
+    expect(WindowManagerEngine.cachedThumbnail(for: 1) != nil,
+           "LRU thumbnail cache must preserve recently accessed entry")
+    expect(WindowManagerEngine.cachedThumbnail(for: 2) == nil,
+           "LRU thumbnail cache must evict oldest unaccessed entry")
+    expect(WindowManagerEngine.cachedThumbnail(for: 65) != nil,
+           "LRU thumbnail cache must store newest entry")
+    WindowManagerEngine.clearThumbnailCacheForTesting()
+}
+
 @main
 struct TestRunner {
     static func main() {
@@ -1821,6 +1955,7 @@ struct TestRunner {
         testV161AuditHardeningAndWindowSpaceReservation()
         testIssue9ClickThroughAndNoShrinkingLoop()
         testV170PerDisplayDockPosition()
+        testWindowPreviewPhantomFiltering()
 
         print("MultiScreenDock Tests: \(passedTests) passed, \(failedTests) failed.")
         if failedTests > 0 {
